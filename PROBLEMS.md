@@ -266,7 +266,7 @@ When adding an entry, keep the same shape. Use a date, give the cause only if it
   - `get_page_text` and `wait_for_download` are now followed by a fresh read.
   - The element-count `sparse_elements` hint was removed.
   - Unit tests cover all of this.
-- **Status:** Untested live.
+- **Status:** Fixed. Verified live on Nov 30 (trial run 4, 5/5): every page load waited for the page, and no model looped on `get_page_text`. See #39 for a side effect.
 
 ### 36. Gemini's free tier also has a per-minute limit
 - **What happened:** trial run 3, trial 2. "You exceeded your current quota" came after only 15 Gemini calls, made in about 32 s at 11:31 p.m. Eastern. That's far too few for the daily limit.
@@ -276,7 +276,7 @@ When adding an entry, keep the same shape. Use a date, give the cause only if it
   - Model errors are now kept to 600 characters in the log; `--verbose` still shows 160.
   - The trial script waits 60 s between trials.
   - On the first quota error it waits 65 s and redoes the trial, which doesn't count, and prints any limit detail it finds. It only stops on a second quota error, which is then probably the daily limit.
-- **Status:** Untested live. Confirm the limit type from the full error next time.
+- **Status:** Workaround. Verified live on Nov 30: with the 60 s pauses, 5 trials (43 Gemini calls) hit no quota error. The limit type is still unconfirmed.
 
 ### 37. The step cap is tight when steps are wasted
 - **What happened:** trial run 3, trial 1. Reaching the course homepage took 13 of 15 steps, 8 of them spent on the stale tree (#35). The task needs about 6 steps when nothing goes wrong: open, type the address, Enter, open the course menu, pick the course, click Content.
@@ -289,4 +289,23 @@ When adding an entry, keep the same shape. Use a date, give the cause only if it
 - **Expected?** No.
 - **Cause:** the same partly-loaded page as #35.
 - **Fix:** covered by #35, since settle now waits for the page.
-- **Status:** Untested live.
+- **Status:** Fixed (no recurrence in trial run 4).
+
+### 39. Every run waits about 9 s on the blank tab
+- **What happened:** trial run 4 on Nov 30. Step 1's settle read `about:blank` 41 times over about 8.7 s, then used it anyway. A blank tab has no `Document`, so the #35 check treats it as a page that's still loading.
+- **Expected?** No; this is a side effect of the #35 fix.
+- **Fix:** none yet. Possible fix: don't treat `about:blank` or the New Tab page as loading.
+- **Status:** Open (costs time, not correctness).
+
+### 40. Settle sometimes reads before a click's page change starts
+- **What happened:** trial run 4, trial 5. Right after the course link was clicked, two identical reads of the *old* page counted as stable. The model clicked the link again and got "stale ID" because the page was now changing. It recovered on the next step (8 steps instead of 7).
+- **Expected?** Partly: settle can't know a navigation is about to start.
+- **Fix:** none yet. Possible fix: after clicking a Hyperlink in Chrome, wait for the window title or URL to change before settling.
+- **Status:** Open (harmless so far).
+
+### 41. PIXEL logged itself back into D2L through SSO
+- **What happened:** trial run 4, trial 1. The run started on the McMaster login page. The model clicked "MacID", then went back and clicked "Login with Office 365". The user's existing Microsoft session signed it in, no credentials were typed, and the trial passed.
+- **Expected?** No.
+- **Safety:** within the rules. No credential or ID text was typed, and password fields stay hard-blocked. But PIXEL completed a login flow on its own.
+- **Fix:** none. Whether PIXEL may click SSO sign-in buttons is the user's call; `ask_user` on login pages is the alternative.
+- **Status:** Open (needs a decision).

@@ -60,13 +60,21 @@ uv, `llm` with Gemini (`gemini-3.8-flash` works), repo, spec and plan files, and
 
 ## Phase 2: daily driver (M4 to M7)
 
-### M4 · Chrome and D2L flow (in progress)
+### M4 · Chrome and D2L flow (done)
 
 - Page text through the Chrome DevTools Protocol when the tree is sparse.
 - Download detection by watching the Downloads folder, passing the file path to the next step.
 - A per-course config file (for example, "2C03 assignments are under Content").
 - **Done when:** `pixel run "open D2L, go to 2C03, open its content page"` succeeds in at least 3 of 5 runs.
-- **Status (Nov 29, 2026): code written, not committed; done-when not yet passed.** All 300 unit tests pass (`uv run python -m pytest`). Three live trial runs so far, with no pass yet; the causes were fixed after each one. Every problem and fix is in `PROBLEMS.md` (#19–#38); app details are in `QUIRKS.md` (Chrome).
+- **Result (Nov 30, 2026): passed, 5/5** (trial run 4, `scripts/trial_d2l.ps1`, log rows #20–#24).
+  - All five runs used `gemini-3.5-flash-lite` only, with no fallbacks.
+  - Trials 2–4: 7 steps and about 22 s each: open Chrome, type the address, Enter, "Select a course...", the 2C03 link, Content, finish. Trial 5 took 8 steps after a harmless double click (PROBLEMS.md #40).
+  - Trial 1 took 14 steps: it started on the login page and signed back in through Office 365 SSO without typing credentials (#41).
+  - Each run ended on the course's content page, "Course Outline - COMPSCI 2C03…", with a `/d2l/le/content/` URL.
+  - There were no quota errors with the 60 s pauses.
+  - 300 unit tests pass.
+  - Still to do by hand: one run with `profile = "default"` on the user's normal Chrome.
+- **History:** three earlier runs failed; every cause is in `PROBLEMS.md` (#19–#41), and app details are in `QUIRKS.md` (Chrome).
   - Built:
     - `pixel/bridge/cdp.py`: page text and the browser PID. Only two CDP methods are allowed, and `Runtime.evaluate` runs one fixed expression.
     - `pixel/bridge/downloads.py`: `wait_for_download`. It only reads the folder.
@@ -104,18 +112,16 @@ uv, `llm` with Gemini (`gemini-3.8-flash` works), repo, spec and plan files, and
     - Trial 1 reached the 2C03 course homepage but hit the 15-step cap. Twice after a page load, the tree had no web page yet; settle accepted it, and the model looped on `get_page_text` against the stale tree (PROBLEMS.md #35).
     - Trial 2 hit a Gemini quota error after 15 fast calls, most likely the per-minute limit (#36).
     - Fixed: settle waits for the page, reads are followed by a fresh read, and the trial script pauses and retries. Not yet re-tested.
-  - Open issues, to revisit after the next run (see PROBLEMS.md):
-    - models repeat a failing call up to 10 times (#29);
+  - Known issues carried forward (see PROBLEMS.md). None of them blocked the done-when test:
+    - models repeat a failing call (#29);
     - the course menu costs about 2,300 tokens (#32);
-    - Groq's tokens-per-minute limit drops it within a few calls (#27).
-  - Next steps:
-    1. Rerun whenever; the script now handles the per-minute limit. If it stops on a second quota error, wait for the daily reset (midnight Pacific / 3 a.m. Eastern).
-    2. Make sure PIXEL's Chrome is open and logged into Avenue. If it isn't, run `uv run python -m pixel.cli open chrome`; the login usually survives the restart, and if not, the user logs in. Claude never types credentials.
-    3. Run `powershell -ExecutionPolicy Bypass -File scripts\trial_d2l.ps1` (5 trials, unattended, about 10 min).
-    4. Check the full Gemini quota error in `pixel log <run id>` to confirm the limit type (#36).
-    5. If it still fails, read `pixel log <run id> --tree` for the failing runs (print only the lines needed, since trees hold course names) and log the cause in `PROBLEMS.md` before fixing.
-    6. Once 3/5 or better: set `profile = "default"` and run the task once by hand on the user's normal Chrome. Optionally capture D2L fixtures (`pixel tree --delay 3 --save tests/fixtures/d2l_home.json`) for the user to review.
-    7. Record the result here, then commit "M4: Chrome and D2L flow".
+    - Groq's tokens-per-minute limit (#27);
+    - about 9 s wasted on the blank tab (#39);
+    - an occasional early settle after a click (#40);
+    - whether PIXEL may click SSO sign-in buttons, which is the user's decision (#41).
+  - Remaining hand checks:
+    - set `profile = "default"` and run the task once by hand on the user's normal Chrome (confirm mode on);
+    - optionally, capture D2L fixtures (`pixel tree --delay 3 --save tests/fixtures/d2l_home.json`) for the user to review.
 
 ### M5 · Text overlay
 

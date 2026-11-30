@@ -74,6 +74,11 @@
   - The depth fix works: the 2C03 link (`Hyperlink`, Invoke pattern) opened the course homepage, titled "Homepage - COMPSCI 2C03:Data Structures and Algorithms".
   - "Continue where you left off" kept the D2L login after PIXEL's Chrome was closed and reopened days later.
   - Gemini returned a quota error after 15 calls in about 32 s, most likely a per-minute limit (PROBLEMS.md #36).
+- M4 (Nov 30, 2026), fourth D2L trials: **5/5 passed.**
+  - The happy path is 7 steps.
+  - `about:blank` has no `Document`, so step 1 waits the full `page_wait` (PROBLEMS.md #39).
+  - D2L's "Content" link lands on the course's first content module ("Course Outline - …"), with a `/d2l/le/content/` URL.
+  - A logged-out start was recovered through "Login with Office 365" SSO (#41).
   - After the trial script reset the tabs over CDP, PowerShell was briefly in front, and the first `send_keys` was refused by the foreground guard. The model recovered with `open_app`.
 
 
