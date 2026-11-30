@@ -142,3 +142,17 @@ def top_window_at(x: int, y: int) -> int:
     covering the target element.
     """
     return root_owner(win32gui.WindowFromPoint((x, y)))
+
+
+def find_by_pid(pid: int) -> dict | None:
+    """Topmost visible window owned by this process ID.
+
+    Used for PIXEL's own Chrome profile: its windows belong to one browser
+    process, so matching the PID keeps your other Chrome windows out.
+    """
+    if not pid:
+        return None
+    for w in top_level_windows():
+        if w["pid"] == pid:
+            return w
+    return None

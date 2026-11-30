@@ -4,7 +4,7 @@
 Keystrokes only go out after the foreground guard confirms the window from the
 last tree read is the one in front.
 
-Tools (plus scroll and read_text added in M2):
+Tools (plus scroll and read_text added in M2, get_page_text in M4):
     get_focused_window  which window is in front
     get_ui_tree         read + prune a window's tree, numbering elements [1], [2], ...
     click_element       activate an element by ID
@@ -13,6 +13,7 @@ Tools (plus scroll and read_text added in M2):
     scroll              scroll the container of an element by one page
     read_text           the full text of an element
     open_app            launch or focus an app from the [apps.*] allowlist
+    get_page_text       visible text of the web page (CDP, or the UIA Document)
 
 General strategy: prefer UI Automation patterns (Invoke, Value, Scroll, ...),
 which act on the element directly and don't care what window is in front.
@@ -160,7 +161,8 @@ def _resolve(eid: int):
     if not win.is_window(target["handle"]):
         raise LookupError(f"window '{target['title']}' is gone; run `pixel tree` again")
 
-    cap = capture_window(target["handle"], config.bridge()["max_depth"])
+    # Same depth as the read that numbered the IDs, or deep elements look "stale".
+    cap = capture_window(target["handle"], depth_for(target.get("process", "")))
     el = cap.elements.get(tuple(loc["runtime_id"]))
     stale = f"stale ID {eid} ({loc['control_type']} '{loc['name']}'), run `pixel tree` again"
     if el is None:
@@ -193,6 +195,24 @@ def get_focused_window() -> dict:
         return _fail(f"could not read the focused window: {exc}")
 
 
+def _spec_for(process: str) -> dict:
+    """The [apps.*] entry whose process matches this executable name, or {}."""
+    p = (process or "").lower()
+    for spec in config.apps().values():
+        if str(spec.get("process", "")).lower() == p:
+            return spec
+    return {}
+
+
+def depth_for(process: str) -> int:
+    """Raw UIA levels to walk for this app: [apps.*] max_depth, else [bridge] max_depth.
+
+    Used both when reading a tree and when an action re-finds an element, so
+    the two always agree.
+    """
+    return int(_spec_for(process).get("max_depth") or config.bridge()["max_depth"])
+
+
 def get_ui_tree(window: str | None = None, *, handle: int | None = None,
                 max_depth: int | None = None, max_elements: int | None = None,
                 include_raw: bool = False) -> dict:
@@ -207,7 +227,6 @@ def get_ui_tree(window: str | None = None, *, handle: int | None = None,
     from pixel.bridge.capture import capture_window
 
     cfg = config.bridge()
-    max_depth = max_depth or cfg["max_depth"]
     max_elements = max_elements or cfg["max_elements"]
     try:
         # Pick the window to read.
@@ -225,10 +244,14 @@ def get_ui_tree(window: str | None = None, *, handle: int | None = None,
                 return _fail("no foreground window")
             target = win.window_info(root)
 
+        # Per-app settings ([apps.*] max_depth, hide_close) by process name.
+        spec = _spec_for(target["process"])
+        depth = max_depth or depth_for(target["process"])
         t0 = time.perf_counter()
-        cap = capture_window(target["handle"], max_depth)
+        cap = capture_window(target["handle"], depth)
         seconds = time.perf_counter() - t0
-        res = prune(cap.root, max_depth=max_depth, max_elements=max_elements)
+        res = prune(cap.root, max_depth=depth, max_elements=max_elements,
+                    hide_frame_close=bool(spec.get("hide_close")))
         text = render(res, target["title"], target["process"])
         state.save(target, res.elements)
     except Exception as exc:  # noqa: BLE001
@@ -562,14 +585,56 @@ def _bring_to_front(hwnd: int) -> bool:
     return win.foreground_info()["root"] == win.root_owner(hwnd)
 
 
+def app_pid(spec: dict) -> int | None:
+    """For an app with a DevTools port (PIXEL's Chrome profile): its browser PID.
+
+    Returns None for apps without a port (any window of the process is theirs),
+    and 0 when the port is set but nothing answers (no window is theirs yet).
+    """
+    port = spec.get("cdp_port")
+    if not port:
+        return None
+    from pixel.bridge.cdp import CdpClient, CdpError
+    try:
+        return CdpClient(port).browser_pid()
+    except CdpError:
+        return 0
+
+
+def app_window(spec: dict) -> dict | None:
+    """The topmost window of an allowlisted app.
+
+    With a DevTools port, only windows of that browser process count, so your
+    own Chrome windows are never picked. Otherwise, any window of the process.
+    """
+    pid = app_pid(spec)
+    if pid is None:
+        return win.find_by_process(spec["process"])
+    return win.find_by_pid(pid) if pid else None
+
+
+def _launch(exe: str, args: list[str]) -> None:
+    """Start an app through the shell (so "chrome.exe" resolves via App Paths).
+
+    Arguments come only from config.toml (see config._app), never from the model.
+    """
+    if args:
+        import subprocess
+        os.startfile(exe, arguments=subprocess.list2cmdline(args))  # noqa: S606
+    else:
+        os.startfile(exe)  # noqa: S606 - allowlisted path from config.toml, no shell command line
+
+
 def open_app(name: str) -> dict:
     """Launch an app from the [apps.*] allowlist, or focus it if already running.
 
-    Only names in config.toml can be opened, and the exe comes from config,
-    never from the model. If a window of that process already exists, it is
-    focused (action "focused") instead of starting a second copy. Otherwise
-    the app is started and we wait up to 15 s for its window (action
+    Only names in config.toml can be opened, and the exe and its arguments come
+    from config, never from the model. If a window of that app already exists,
+    it is focused (action "focused") instead of starting a second copy.
+    Otherwise the app is started and we wait up to 15 s for its window (action
     "launched"). "foreground" says whether it actually came to the front.
+    PIXEL's Chrome profile (profile = "pixel") is matched by its browser PID,
+    so a Chrome window of your own is never focused or reused.
     """
     apps = config.apps()
     key = name.strip().lower()
@@ -577,24 +642,71 @@ def open_app(name: str) -> dict:
     if not spec:
         return _fail(f"'{name}' is not in the app allowlist ({', '.join(sorted(apps)) or 'empty'})")
 
-    existing = win.find_by_process(spec["process"])
+    existing = app_window(spec)
     if existing:
         front = _bring_to_front(existing["handle"])
         return {"ok": True, "action": "focused", "window": existing["title"], "foreground": front}
 
     exe = os.path.expandvars(spec["exe"])
     try:
-        os.startfile(exe)  # noqa: S606 - allowlisted path from config.toml, no shell command line
+        _launch(exe, list(spec.get("args") or []))
     except OSError as exc:
         return _fail(f"could not launch {exe}: {exc}")
 
     # Poll for the new window to appear.
     deadline = time.time() + 15
     while time.time() < deadline:
-        found = win.find_by_process(spec["process"])
+        found = app_window(spec)
         if found:
             time.sleep(0.5)  # let the first frame paint before a tree read
             front = _bring_to_front(found["handle"])
             return {"ok": True, "action": "launched", "window": found["title"], "foreground": front}
         time.sleep(0.25)
     return _fail(f"launched {exe} but no {spec['process']} window appeared within 15 s")
+
+
+PAGE_TEXT_LIMIT = 8000      # characters returned by get_page_text (both sources)
+
+
+def get_page_text(cdp_port: int | None = None) -> dict:
+    """Visible text of the web page in the last-read Chrome window.
+
+    With a DevTools port (PIXEL's profile), the visible tab's text comes from
+    CDP (source "cdp"). Without one (your default profile), or if CDP fails,
+    it comes from the TextPattern of the page's Document element in the
+    accessibility tree (source "uia"). Returns {"ok", "text", "source",
+    "truncated", ["title", "url"]}.
+    """
+    cdp_note = ""
+    if cdp_port:
+        from pixel.bridge.cdp import CdpClient, CdpError
+        try:
+            r = CdpClient(cdp_port).page_text()
+            return {"ok": True, "source": "cdp", **r}
+        except CdpError as exc:
+            cdp_note = str(exc)
+
+    st = state.load()
+    if not st:
+        return _fail("no window read yet")
+    try:
+        from pywinauto.uia_defines import IUIA, NoPatternInterfaceError, get_elem_interface
+        u = IUIA()
+        root = u.iuia.ElementFromHandle(st["window"]["handle"])
+        cond = u.iuia.CreatePropertyCondition(u.UIA_dll.UIA_ControlTypePropertyId,
+                                              u.UIA_dll.UIA_DocumentControlTypeId)
+        doc = root.FindFirst(u.UIA_dll.TreeScope_Descendants, cond)
+        if not doc:
+            return _fail("no web page (Document element) in this window"
+                         + (f"; {cdp_note}" if cdp_note else ""))
+        try:
+            text = get_elem_interface(doc, "Text").DocumentRange.GetText(PAGE_TEXT_LIMIT + 1) or ""
+        except NoPatternInterfaceError:
+            text = doc.CurrentName or ""
+    except Exception as exc:  # noqa: BLE001
+        return _fail(f"could not read the page text: {exc}")
+    res = {"ok": True, "source": "uia", "text": text[:PAGE_TEXT_LIMIT],
+           "truncated": len(text) > PAGE_TEXT_LIMIT}
+    if cdp_note:
+        res["cdp_error"] = cdp_note
+    return res

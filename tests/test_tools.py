@@ -87,3 +87,27 @@ def test_non_dict_args():
 
 def test_none_args_treated_as_empty():
     assert "needs 'id'" in bad("click_element", None)
+
+
+CHROME_SPECS = menu(["notepad", "chrome"])
+
+
+def test_wait_for_download_timeout_bounds():
+    good, out = validate("wait_for_download", {"timeout_s": "30"}, CHROME_SPECS, IDS)
+    assert good and out == {"timeout_s": 30}
+    good, out = validate("wait_for_download", {"timeout_s": 600}, CHROME_SPECS, IDS)
+    assert not good and "at most 60" in out
+    good, out = validate("wait_for_download", {"timeout_s": 0}, CHROME_SPECS, IDS)
+    assert not good and "at least 1" in out
+
+
+def test_get_page_text_takes_no_required_args():
+    assert validate("get_page_text", {}, CHROME_SPECS, IDS) == (True, {})
+    assert validate("get_page_text", None, CHROME_SPECS, IDS) == (True, {})
+    good, out = validate("get_page_text", {"max_chars": 50}, CHROME_SPECS, IDS)
+    assert not good and "at least 200" in out
+
+
+def test_m4_tools_are_flagged_for_confirm():
+    flagged = {s.name for s in CHROME_SPECS if s.confirm}
+    assert flagged == {"get_page_text", "wait_for_download"}

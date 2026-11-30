@@ -18,3 +18,6 @@ _to_delete/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Personal course notes (copy courses.example.toml)
+courses.toml

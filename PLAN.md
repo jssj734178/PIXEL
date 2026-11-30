@@ -28,12 +28,13 @@ Phase 1 ends when the Notepad test passes and the loop survives a rate-limited p
 
 uv, `llm` with Gemini (`gemini-3.8-flash` works), repo, spec and plan files, and accessibility inspection of Notepad, Chrome, Claude Desktop, and Spotify recorded in `QUIRKS.md`.
 
-### M1 · Bridge
+### M1 · Bridge (done)
 
 - A pruned tree of the focused window as short-ID text: interactive elements only, depth-limited, with a token estimate.
 - Tools: `get_focused_window`, `get_ui_tree`, `click_element`, `type_text`, `send_keys`, `open_app`.
 - Saved JSON tree fixtures, so the pruning logic is tested without live apps.
 - **Done when:** `pixel tree` prints a Notepad tree under about 500 tokens, and click and type work from the command line by element ID.
+- **Result (Nov 17, 2026):** passed. Notepad reads at about 160 to 310 tokens, and click and type by ID work from the CLI. Built on pywinauto 0.6.9 (UIA backend), with 43 tests including the reviewed Notepad fixture (commit `bdeabe6`).
 
 ### M2 · Core loop (done)
 
@@ -59,12 +60,62 @@ uv, `llm` with Gemini (`gemini-3.8-flash` works), repo, spec and plan files, and
 
 ## Phase 2: daily driver (M4 to M7)
 
-### M4 · Chrome and D2L flow
+### M4 · Chrome and D2L flow (in progress)
 
 - Page text through the Chrome DevTools Protocol when the tree is sparse.
 - Download detection by watching the Downloads folder, passing the file path to the next step.
 - A per-course config file (for example, "2C03 assignments are under Content").
 - **Done when:** `pixel run "open D2L, go to 2C03, open its content page"` succeeds in at least 3 of 5 runs.
+- **Status (Nov 29, 2026): code written, not committed; done-when not yet passed.** All 300 unit tests pass (`uv run python -m pytest`). Three live trial runs so far, with no pass yet; the causes were fixed after each one. Every problem and fix is in `PROBLEMS.md` (#19–#38); app details are in `QUIRKS.md` (Chrome).
+  - Built:
+    - `pixel/bridge/cdp.py`: page text and the browser PID. Only two CDP methods are allowed, and `Runtime.evaluate` runs one fixed expression.
+    - `pixel/bridge/downloads.py`: `wait_for_download`. It only reads the folder.
+    - In `pixel/bridge/actions.py`:
+      - `open_app` passes arguments from config and matches PIXEL's Chrome by browser PID.
+      - `get_page_text` uses CDP, falling back to the UIA Document's text.
+      - `depth_for()` gives each app its own depth, used by both tree reads and the click's re-read.
+    - In `pixel/bridge/prune.py`: rule 9, `hide_frame_close`, drops Chrome's window and tab Close buttons from the tree.
+    - In `pixel/safety.py`: closing shortcuts (ctrl+w, ctrl+shift+w, ctrl+f4, alt+f4) get a non-final REFUSED that doesn't end the run.
+    - `get_page_text` and `wait_for_download` are on the menu when chrome is in `cloud_apps`, and confirm mode asks before both.
+    - Course notes from `courses.toml` (gitignored; template in `courses.example.toml`) go into the prompt as `<course_notes>`.
+    - In `pixel/loop.py`: a Chrome tree with no `Document` counts as still loading. Settle keeps reading it for up to `[run] page_wait` (8 s), and `get_page_text` / `wait_for_download` are followed by a fresh read.
+    - `scripts/trial_d2l.ps1` runs the 5 trials unattended, about 10 minutes with the pauses:
+      - it resets PIXEL's Chrome to one blank tab before each trial and waits 60 s between trials (Gemini's per-minute limit);
+      - after a Gemini quota error, it waits 65 s and redoes the trial once, then stops if the error comes back;
+      - it stops on a login page or a closed Chrome.
+  - Decisions:
+    - The full model chain may see PIXEL's Chrome.
+    - Dependency: `websocket-client==1.9.0`. Its source was reviewed: pure Python, network sockets only, no process launching. The user hasn't objected, but hasn't explicitly approved keeping it either; confirm at commit time.
+    - Testing uses a separate profile: `[apps.chrome] profile = "pixel"` in `%LOCALAPPDATA%\pixel\chrome`, with the DevTools port on 127.0.0.1:9222, `max_depth = 30` and `hide_close = true`. **Routine use must drive the user's default Chrome profile.** That's `profile = "default"`: tree only, since Chrome 136+ blocks the port on the default profile. Every Chrome feature must keep working without CDP.
+    - `courses.toml` holds `https://avenue.cllmcmaster.ca/d2l/home` and "COMPSCI 2C03:Data Structures and Algorithms" (corrected by the user on Nov 24).
+  - Verified live:
+    - PIXEL's Chrome launches with its flags and is found by browser PID, and CDP page listing works.
+    - With depth 30, the D2L course menu appears, and every model picks the right 2C03 link.
+    - Clicking that link opens the course homepage.
+    - The D2L login survives a Chrome restart ("Continue where you left off").
+  - Trial run 1 (Nov 24): 0/5.
+    - The course menu was cut off at depth 12.
+    - qwen2.5:7b reused a stale ID that had become the tab's Close button and closed PIXEL's only tab. That ended the D2L login, so trials 2–5 hit the login page, where the models correctly called `ask_user`.
+    - Fixed: per-app depth, hidden Close buttons, refused closing shortcuts, and trial-script stops. The user set "Continue where you left off".
+  - Trial run 2 (Nov 24): 0/5.
+    - Every click on the right course link failed as "stale ID", because the click's re-read still used depth 12. Fixed with `depth_for()`, and verified in run 3.
+    - Gemini flash-lite's daily quota ran out in trial 5, and the script missed it because the errors went to stderr. Fixed.
+  - Trial run 3 (Nov 29): stopped after 1 trial plus a redo, 0 passed.
+    - Trial 1 reached the 2C03 course homepage but hit the 15-step cap. Twice after a page load, the tree had no web page yet; settle accepted it, and the model looped on `get_page_text` against the stale tree (PROBLEMS.md #35).
+    - Trial 2 hit a Gemini quota error after 15 fast calls, most likely the per-minute limit (#36).
+    - Fixed: settle waits for the page, reads are followed by a fresh read, and the trial script pauses and retries. Not yet re-tested.
+  - Open issues, to revisit after the next run (see PROBLEMS.md):
+    - models repeat a failing call up to 10 times (#29);
+    - the course menu costs about 2,300 tokens (#32);
+    - Groq's tokens-per-minute limit drops it within a few calls (#27).
+  - Next steps:
+    1. Rerun whenever; the script now handles the per-minute limit. If it stops on a second quota error, wait for the daily reset (midnight Pacific / 3 a.m. Eastern).
+    2. Make sure PIXEL's Chrome is open and logged into Avenue. If it isn't, run `uv run python -m pixel.cli open chrome`; the login usually survives the restart, and if not, the user logs in. Claude never types credentials.
+    3. Run `powershell -ExecutionPolicy Bypass -File scripts\trial_d2l.ps1` (5 trials, unattended, about 10 min).
+    4. Check the full Gemini quota error in `pixel log <run id>` to confirm the limit type (#36).
+    5. If it still fails, read `pixel log <run id> --tree` for the failing runs (print only the lines needed, since trees hold course names) and log the cause in `PROBLEMS.md` before fixing.
+    6. Once 3/5 or better: set `profile = "default"` and run the task once by hand on the user's normal Chrome. Optionally capture D2L fixtures (`pixel tree --delay 3 --save tests/fixtures/d2l_home.json`) for the user to review.
+    7. Record the result here, then commit "M4: Chrome and D2L flow".
 
 ### M5 · Text overlay
 

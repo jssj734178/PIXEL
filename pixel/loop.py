@@ -6,7 +6,9 @@ Exit codes: 0 finish, 1 error (model error or too many rejected calls),
 or declining the first send), 5 a hard-blocked action was tried twice.
 
 Only windows of apps in run.cloud_apps are ever read, and only their pruned
-tree text is sent to the model. Desktop access goes through a Desktop object so
+tree text (plus page text the model asks for with get_page_text) is sent to
+the model. For PIXEL's Chrome profile, "its windows" means windows of its own
+browser process, so your other Chrome windows are never read. Desktop access goes through a Desktop object so
 tests can replace it with a fake. Every run and step goes to the action log.
 
 One step of Runner._run(), in order (the order matters for safety):
@@ -19,7 +21,8 @@ One step of Runner._run(), in order (the order matters for safety):
                 Runs before confirm, so a block can't be approved at the prompt.
                 The second block in a run ends it (exit 5).
     6. stop     finish / ask_user end the run
-    7. confirm  in confirm mode, ask y/N/q before each action
+    7. confirm  in confirm mode, ask y/N/q before each action (and before the
+                M4 reads, get_page_text and wait_for_download)
     8. act      run the tool through the bridge
     9. settle   re-read until the screen stops changing; that tree is step N+1's
 Every branch writes a steps row to the action log before moving on.
@@ -57,8 +60,14 @@ class Desktop:
     be tested without touching any real window.
     """
 
-    def __init__(self, apps: dict):
-        self.apps = apps   # [apps.*] from config.toml
+    PID_CACHE = 2.0   # seconds a looked-up browser PID is reused (reads come in bursts)
+
+    def __init__(self, apps: dict, downloads: dict | None = None):
+        self.apps = apps                     # [apps.*] from config.toml
+        self.downloads = downloads or {}     # [downloads] from config.toml
+        self.started = time.time()           # only downloads after this count
+        self.seen_downloads: set[str] = set()
+        self._pids: dict[str, tuple[int, float]] = {}
 
     def foreground(self) -> dict:
         """The window in front: {"title", "process", "pid", "handle", "root"}."""
@@ -66,10 +75,29 @@ class Desktop:
         return win.foreground_info()
 
     def find_app(self, app: str) -> dict | None:
-        """The topmost window of an allowlisted app (by its process name), or None."""
-        from pixel.bridge import win
+        """The topmost window of an allowlisted app, or None.
+
+        By process name, or for PIXEL's Chrome profile by its browser PID.
+        """
+        from pixel.bridge import actions
         spec = self.apps.get(app)
-        return win.find_by_process(spec["process"]) if spec else None
+        return actions.app_window(spec) if spec else None
+
+    def owner_pid(self, app: str) -> int | None:
+        """The one process whose windows belong to this app (PIXEL's Chrome),
+        None if any window of the app's process counts, 0 if it isn't running."""
+        from pixel.bridge import actions
+        spec = self.apps.get(app)
+        if not spec or not spec.get("cdp_port"):
+            return None
+        hit = self._pids.get(app)
+        now = time.monotonic()
+        if hit and now - hit[1] < self.PID_CACHE:
+            return hit[0]
+        pid = actions.app_pid(spec)
+        if pid:
+            self._pids[app] = (pid, now)   # only cache a running browser
+        return pid
 
     def is_window(self, handle: int) -> bool:
         """True if the window still exists."""
@@ -102,6 +130,18 @@ class Desktop:
                 return bridge.scroll(args["id"], args["direction"])
             if name == "read_text":
                 return bridge.read_text(args["id"])
+            if name == "get_page_text":
+                port = (self.apps.get("chrome") or {}).get("cdp_port")
+                res = bridge.get_page_text(port)
+                limit = args.get("max_chars")
+                if res.get("ok") and limit and len(res.get("text", "")) > limit:
+                    res = {**res, "text": res["text"][:limit], "truncated": True}
+                return res
+            if name == "wait_for_download":
+                wait = min(int(args["timeout_s"]), int(self.downloads.get("max_wait", 60)))
+                return bridge.wait_for_download(self.downloads.get("folder", ""), self.started,
+                                                wait, seen=self.seen_downloads,
+                                                should_stop=should_stop)
         except Exception as exc:  # noqa: BLE001 - the bridge should not raise, but never crash the loop
             return {"ok": False, "error": f"{name} failed: {exc}"}
         return {"ok": False, "error": f"no bridge function for {name}"}
@@ -117,6 +157,7 @@ class Tree:
     handle: int | None = None                   # window that was read (None: nothing read)
     stats: str = ""                             # one-line size summary for --verbose and the log
     tokens: int = 0                             # estimated tokens of text
+    loading: bool = False                       # Chrome window with no web page in the tree yet
 
 
 def fence(text: str, tag: str) -> str:
@@ -185,7 +226,34 @@ def summarize(name: str, args: dict, res: dict) -> str:
         text = res.get("text", "")
         more = " (truncated)" if res.get("truncated") else ""
         return f"ok: read {len(text)} chars from {res.get('target')}{more}"
+    if name == "get_page_text":
+        text = res.get("text", "")
+        more = " (truncated)" if res.get("truncated") else ""
+        title = f" of '{res['title']}'" if res.get("title") else ""
+        return f"ok: read {len(text)} chars of page text{title} via {res.get('source')}{more}"
+    if name == "wait_for_download":
+        return f"ok: downloaded {res.get('name')} ({res.get('bytes')} bytes) to {res.get('path')}"
     return "ok"
+
+
+def course_notes(command: str, data: dict) -> str:
+    """The user's notes (courses.toml) relevant to this command, as prompt lines.
+
+    Every [sites] entry is included (they're short). A course is included when
+    its code or name appears in the command, e.g. "2C03" in "go to 2C03".
+    Returns "" when there is nothing to add.
+    """
+    lines = [f"- site {name}: {url}" for name, url in (data.get("sites") or {}).items()]
+    for code, c in (data.get("courses") or {}).items():
+        c = c if isinstance(c, dict) else {}
+        keys = [str(code)] + ([str(c["name"])] if c.get("name") else [])
+        if not any(re.search(rf"(?<![A-Za-z0-9]){re.escape(k)}(?![A-Za-z0-9])", command, re.I)
+                   for k in keys):
+            continue
+        name = f" ({c['name']})" if c.get("name") else ""
+        hints = "; ".join(str(h) for h in c.get("hints", []))
+        lines.append(f"- course {code}{name}" + (f": {hints}" if hints else ""))
+    return "\n".join(lines)
 
 
 def _clip(s: str, n: int) -> str:
@@ -208,14 +276,15 @@ class Runner:
                  apps: dict, system_prompt: str, confirm: bool = True,
                  max_steps: int | None = None, verbose: bool = False,
                  show_prompt: bool = False, kill=None, chars_per_token: float = 4,
-                 log=None, input_fn=input, out=None, err=None, clock=time.monotonic,
-                 sleep=time.sleep):
+                 log=None, notes: str = "", input_fn=input, out=None, err=None,
+                 clock=time.monotonic, sleep=time.sleep):
         # --- settings and injected dependencies ---
         self.command = command
         self.model = model
         self.desktop = desktop
         self.cfg = run_cfg
         self.system = system_prompt
+        self.notes = notes   # course_notes(): the user's own config, not screen text
         self.confirm = confirm
         cap = int(run_cfg["step_cap"])
         self.cap = min(cap, max_steps) if max_steps else cap   # --max-steps can only lower it
@@ -235,6 +304,7 @@ class Runner:
         self.allowed_procs = {apps[a]["process"].lower(): a for a in self.cloud_apps}
         self.specs: list[ToolSpec] = menu(self.cloud_apps)
         self.kinds = {s.name: s.kind for s in self.specs}
+        self.confirm_reads = {s.name for s in self.specs if s.confirm}   # asked like actions
 
         # --- run state ---
         self.target_app: str | None = None      # app opened with open_app; the one we read
@@ -333,13 +403,25 @@ class Runner:
                          if b.provider != a.provider and not b.skipped]
                 to = later[0] if later else answered_by
                 nxt = f"trying {to}" if to else "no providers left"
-            self.v(f"[{self.step}] model  {a.provider} failed: {a.kind} ({a.error}) "
+            self.v(f"[{self.step}] model  {a.provider} failed: {a.kind} ({_clip(a.error, 160)}) "
                    f"{a.seconds:.1f} s -> {nxt}")
 
     # --- reading ---
     def _apps_list(self) -> str:
         """"notepad, chrome": the apps the model may open, for prompts."""
         return ", ".join(self.cloud_apps) or "none"
+
+    def _owned(self, w: dict) -> bool:
+        """True if a window belongs to an allowlisted app.
+
+        By process name, and for PIXEL's Chrome profile also by its browser
+        PID, so a Chrome window of your own never counts.
+        """
+        app = self.allowed_procs.get((w.get("process") or "").lower())
+        if not app:
+            return False
+        pid = getattr(self.desktop, "owner_pid", lambda _a: None)(app)
+        return pid is None or (bool(pid) and w.get("pid") == pid)
 
     def read_target(self) -> Tree:
         """Read the window of the app the run is working in.
@@ -363,7 +445,7 @@ class Runner:
                             stats=f"({self.target_app} window closed)")
         note = ""
         fg = self.desktop.foreground()
-        if fg.get("handle") and (fg.get("process") or "").lower() in self.allowed_procs:
+        if fg.get("handle") and self._owned(fg):
             handle = fg["handle"]  # the app itself or one of its dialogs
         else:
             note = f"(the {self.target_app} window is not in front)"
@@ -379,16 +461,26 @@ class Runner:
         if not res.get("ok"):
             return Tree(f"(could not read the window: {res.get('error')})", stats="read failed")
         w = res.get("window", {})
-        if (w.get("process") or "").lower() not in self.allowed_procs:
+        if not self._owned(w):
             # Defensive: never pass on a window outside the allowlist.
-            return Tree(f"(window '{w.get('title', '')}' is not an allowed app; not read)",
+            # No title: it could be a tab name from a window that isn't ours.
+            return Tree("(that window is not an allowed app; not read)",
                         stats="not an allowed app; not read")
+        app = self.allowed_procs.get((w.get("process") or "").lower())
+        labels = {int(k): v for k, v in (res.get("labels") or {}).items()}
+        # Chrome builds a page's accessibility tree a moment after it loads; until
+        # then the tree is only the browser frame, with no Document (QUIRKS.md).
+        loading = app == "chrome" and not any(str(v).startswith("Document")
+                                              for v in labels.values())
+        if loading:
+            hint = ("(the web page isn't in the tree yet; it is probably still loading. "
+                    "The next tree will show it)")
+            note = f"{note} {hint}".strip()
         text = res["text"] if not note else f"{note}\n{res['text']}"
         stats = (f"{w.get('title', '')} ({w.get('process', '')})  raw {res.get('raw_nodes')} -> "
                  f"{res.get('lines')} lines, {res.get('elements')} IDs, ~{res.get('tokens')} tok est")
-        labels = {int(k): v for k, v in (res.get("labels") or {}).items()}
         return Tree(text, labels, handle, stats + (f"  {note}" if note else ""),
-                    int(res.get("tokens") or 0))
+                    int(res.get("tokens") or 0), loading)
 
     def settle(self) -> Tree:
         """Re-read until two consecutive reads match, or settle_timeout passes.
@@ -396,6 +488,8 @@ class Runner:
         After an action the UI may still be animating or loading. Waiting for
         two identical reads means the model sees the result, not a halfway
         state. Timing comes from [run] settle_initial / interval / timeout.
+        A Chrome tree with no web page yet (Tree.loading) never counts as
+        stable: reading continues for up to [run] page_wait seconds.
         """
         t0 = self.clock()
         self.sleep(float(self.cfg["settle_initial"]))
@@ -403,12 +497,14 @@ class Runner:
         reads, stable = 1, False
         start = self.clock()
         while not self.killed():
-            if self.clock() - start >= float(self.cfg["settle_timeout"]):
+            limit = float(self.cfg.get("page_wait", 8.0) if prev.loading
+                          else self.cfg["settle_timeout"])
+            if self.clock() - start >= limit:
                 break
             self.sleep(float(self.cfg["settle_interval"]))
             cur = self.read_target()
             reads += 1
-            if cur.text == prev.text:
+            if cur.text == prev.text and not cur.loading:
                 prev, stable = cur, True
                 break
             prev = cur
@@ -432,6 +528,9 @@ class Runner:
         """
         parts = [f"Task: {self.command}",
                  f"Step {self.step} of {self.cap}. Apps you may open: {self._apps_list()}.", ""]
+        if self.notes:
+            parts += ["The user's own notes for this task (from their config, not the screen):",
+                      "<course_notes>", self.notes, "</course_notes>", ""]
         keep = history[-int(self.cfg["history_steps"]):]
         if keep:
             parts += ["Previous steps:", *keep, ""]
@@ -531,6 +630,9 @@ class Runner:
             self.v(f"[run] model {self.model.name}{f' ({opts})' if opts else ''}  {tail}")
         if self.log.path:
             self.v(f"[run] log {self.log.path}  run #{self.log.run_id}")
+        if self.notes:
+            n = len(self.notes.splitlines())
+            self.v(f"[run] notes {n} line{'s' if n != 1 else ''} from courses.toml")
 
         history: list[str] = []          # one line per step, shown to the model
         last_result = "(none yet)"
@@ -621,7 +723,8 @@ class Runner:
             label = tree.ids.get(clean["id"]) if "id" in clean else None
             blk = safety.check(name, clean, label)
             if blk:
-                self.blocked += 1
+                if blk.final:          # refusals (closing a window) don't end the run
+                    self.blocked += 1
                 safe_args = safety.redact(clean, blk)
                 call_str = format_call(name, safe_args)
                 result = blk.message()
@@ -631,7 +734,7 @@ class Runner:
                 last_result = result
                 self._log_step(tree, reply, tool=name, args=safe_args, status="blocked",
                                result=result)
-                if self.blocked >= MAX_BLOCKED:
+                if blk.final and self.blocked >= MAX_BLOCKED:
                     return self.end(EXIT_BLOCKED, f"stopped: blocked action tried again "
                                                   f"({blk.category})")
                 continue   # nothing changed on screen: same tree and IDs
@@ -650,8 +753,12 @@ class Runner:
 
             # --- 7. confirm ---
             kind = self.kinds[name]
-            if kind == ACTION and self.confirm:   # read_text is not asked about
+            if self.confirm and (kind == ACTION or name in self.confirm_reads):
+                # read_text is not asked about; the M4 reads are (new tools start in confirm mode)
                 shown = format_call(name, clean, tree.ids)
+                if name == "get_page_text":
+                    to = getattr(self.model, "recipients", lambda: self.model.name)()
+                    shown += f" (the page text goes to {to})"
                 ans = self.ask(f"step {step}: {shown}  run? [y/N/q] ")
                 if ans in ("q", "quit"):
                     return self.end(EXIT_STOPPED, "stopped: you quit at the confirm prompt")
@@ -673,7 +780,10 @@ class Runner:
 
             # --- 8. act ---
             t0 = self.clock()
-            res = self.desktop.act(name, clean, should_stop=self.killed)
+            if name == "get_page_text" and self.target_app != "chrome":
+                res = {"ok": False, "error": "get_page_text only reads Chrome; open chrome first"}
+            else:
+                res = self.desktop.act(name, clean, should_stop=self.killed)
             secs = self.clock() - t0
             if name == "open_app" and res.get("ok"):
                 # From now on, this app's window is the one we read.
@@ -685,7 +795,7 @@ class Runner:
             self._log_step(tree, reply, tool=name, args=clean,
                            status="ok" if res.get("ok") else "error", result=result,
                            action_seconds=secs)
-            if name == "read_text" and res.get("ok"):
+            if name in ("read_text", "get_page_text") and res.get("ok"):
                 text = res.get("text", "")
                 text_data = text   # full text goes in the next prompt, fenced
                 history.append(f"{step}. {call_str} -> {result}: "
@@ -695,7 +805,9 @@ class Runner:
             last_result = result
 
             # --- 9. settle ---
-            if kind == ACTION:
+            if kind == ACTION or name in self.confirm_reads:
+                # get_page_text and wait_for_download take time while the page may
+                # still change, so read again (M4: a stale "loading" tree was reused).
                 tree = self.settle()
             # read_text changes nothing on screen: the same tree and IDs stay valid.
 

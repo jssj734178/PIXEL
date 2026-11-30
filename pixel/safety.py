@@ -14,7 +14,10 @@ What is checked, by tool:
                    ("Sign up", "Create account", "Register", ...).
     type_text      the field's name (card number, CVV, SIN, passport,
                    password, PIN, ...) and the typed text itself.
-    send_keys      the keys text, same checks as typed text.
+    send_keys      the keys text, same checks as typed text, plus the
+                   window/tab-closing shortcuts (alt+f4, ctrl+w,
+                   ctrl+shift+w, ctrl+f4). Closing is refused, not a hard
+                   block: it doesn't count toward the run's block limit.
 Typed text is blocked if it contains a card number (13-19 digits passing the
 Luhn checksum), a US SSN (ddd-dd-dddd), a Canadian SIN (9 digits passing
 Luhn), a valid IBAN, or a Windows system path (C:\\Windows, System32,
@@ -31,6 +34,9 @@ from dataclasses import dataclass, field
 
 # Block categories, shown in the message and the log.
 PURCHASE, ACCOUNT, CARD_ID, SYSTEM = "purchase", "account creation", "card or ID data", "system files"
+CLOSING = "closing windows"
+# Shortcuts that close a window or tab, as sets of lowercased key names.
+_CLOSE_COMBOS = [{"alt", "f4"}, {"ctrl", "w"}, {"ctrl", "shift", "w"}, {"ctrl", "f4"}]
 # Tools that send text, and which argument holds the text.
 TEXT_TOOLS = {"type_text": "text", "send_keys": "keys"}
 
@@ -41,12 +47,17 @@ class Block:
     category: str
     reason: str
     redact: list[str] = field(default_factory=list)   # argument keys never written to the log
+    final: bool = True   # False: a refusal that doesn't count toward the run's block limit
 
     def message(self) -> str:
         """The text sent back to the model as the tool result.
 
-        It tells the model not to try a workaround, and to ask the user instead.
+        A hard block tells the model not to try a workaround, and to ask the
+        user instead. A refusal (final=False) tells it to carry on another way.
         """
+        if not self.final:
+            return (f"REFUSED ({self.category}): {self.reason}. PIXEL never closes app windows "
+                    "or tabs. Continue the task another way.")
         return (f"BLOCKED ({self.category}): {self.reason}. This is never allowed. "
                 "Do not look for another way; call ask_user to tell the user what is needed.")
 
@@ -189,6 +200,9 @@ def check(name: str, args: dict, label: str | None = None) -> Block | None:
         if _ACCOUNT_NAMES.search(target):
             return Block(ACCOUNT, f"element '{target}' looks like an account sign-up button")
 
+    if name == "send_keys" and closes_window(str(args.get("keys", ""))):
+        return Block(CLOSING, "that shortcut closes a window or tab", final=False)
+
     # Everything below applies only to tools that send text.
     key = TEXT_TOOLS.get(name)
     if key is None:
@@ -203,6 +217,19 @@ def check(name: str, args: dict, label: str | None = None) -> Block | None:
     if _SYSTEM_TEXT.search(text):
         return Block(SYSTEM, "the text names a Windows system location")   # not redacted: no secret
     return None
+
+
+def closes_window(keys: str) -> bool:
+    """True if any shortcut in a send_keys string closes a window or tab.
+
+    "ctrl+w", "Alt + F4", "control+shift+w" all count; several shortcuts are
+    separated by spaces, as in send_keys.
+    """
+    norm = re.sub(r"\s*\+\s*", "+", keys.lower()).replace("control", "ctrl")
+    for combo in norm.split():
+        if set(combo.split("+")) in _CLOSE_COMBOS:
+            return True
+    return False
 
 
 def redact(args: dict, block: Block | None) -> dict:

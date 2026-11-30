@@ -302,8 +302,12 @@ def classify(exc: BaseException) -> str:
     return OTHER
 
 
-def _short(s: str, n: int = 160) -> str:
-    """Collapse whitespace and cut to n characters (for error messages in the log)."""
+def _short(s: str, n: int = 600) -> str:
+    """Collapse whitespace and cut to n characters (for error messages in the log).
+
+    600, not less: a Gemini quota error only names the limit (per minute or per
+    day) and the retry delay after its first sentence. --verbose shows 160.
+    """
     s = " ".join(s.split())
     return s if len(s) <= n else s[: n - 1] + "…"
 

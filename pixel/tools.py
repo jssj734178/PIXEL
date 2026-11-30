@@ -23,6 +23,8 @@ READ = "read"       # reads only
 STOP = "stop"       # ends the run, handled by the loop
 
 TEXT_LIMIT = 500    # max characters type_text may send in one call
+DOWNLOAD_WAIT = 60  # max seconds wait_for_download may wait
+PAGE_TEXT_MAX = 8000  # max characters get_page_text returns
 DIRECTIONS = ["up", "down", "left", "right"]
 
 
@@ -33,6 +35,7 @@ class ToolSpec:
     description: str   # shown to the model; tells it when to use the tool
     schema: dict       # JSON schema of the arguments
     kind: str = ACTION
+    confirm: bool = False   # ask in confirm mode even though it is a read (new M4 tools)
 
 
 def _obj(props: dict, required: list[str]) -> dict:
@@ -45,8 +48,13 @@ _ID = {"type": "integer", "description": "element [id] from the current tree"}
 
 
 def menu(apps: list[str]) -> list[ToolSpec]:
-    """The M2 menu. `apps` is the enum for open_app (the allowlisted cloud apps)."""
-    return [
+    """The tool menu. `apps` is the enum for open_app (the allowlisted cloud apps).
+
+    get_page_text and wait_for_download (M4) are only on the menu when chrome
+    is one of those apps. They start in confirm mode (confirm=True), per
+    CLAUDE.md's rule for new tools.
+    """
+    specs = [
         ToolSpec("open_app",
                  "Launch an allowed app, or bring it to the front if it is already open.",
                  _obj({"name": {"type": "string", "enum": list(apps)}}, ["name"])),
@@ -81,6 +89,27 @@ def menu(apps: list[str]) -> list[ToolSpec]:
                  _obj({"question": {"type": "string", "maxLength": 300}}, ["question"]),
                  kind=STOP),
     ]
+    if "chrome" in apps:
+        specs[-2:-2] = [
+            ToolSpec("get_page_text",
+                     "Read the visible text of the web page in the Chrome window. Use it when "
+                     "the tree is sparse or you need text the tree doesn't show.",
+                     # Gemini rejects an object schema with no properties, hence the
+                     # optional max_chars.
+                     _obj({"max_chars": {"type": "integer", "minimum": 200,
+                                         "maximum": PAGE_TEXT_MAX,
+                                         "description": f"optional, default {PAGE_TEXT_MAX}"}},
+                          []),
+                     kind=READ, confirm=True),
+            ToolSpec("wait_for_download",
+                     "Wait for a file you just started downloading to finish. Returns its path.",
+                     _obj({"timeout_s": {"type": "integer", "minimum": 1,
+                                         "maximum": DOWNLOAD_WAIT,
+                                         "description": f"seconds to wait, at most {DOWNLOAD_WAIT}"}},
+                          ["timeout_s"]),
+                     kind=READ, confirm=True),
+        ]
+    return specs
 
 
 def _type_name(prop: dict) -> str:
@@ -122,6 +151,10 @@ def _coerce(name: str, key: str, prop: dict, value):
             value = int(value.strip())
         if not isinstance(value, int):
             return False, f"{name}: '{key}' must be an integer, got {value!r}"
+        if "minimum" in prop and value < prop["minimum"]:
+            return False, f"{name}: '{key}' must be at least {prop['minimum']}, got {value}"
+        if "maximum" in prop and value > prop["maximum"]:
+            return False, f"{name}: '{key}' must be at most {prop['maximum']}, got {value}"
     elif t == "string":
         if not isinstance(value, str):
             return False, f"{name}: '{key}' must be a string, got {value!r}"

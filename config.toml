@@ -45,6 +45,10 @@ model = "gemini-3.8-flash"
 timeout = 60                 # replies have taken up to ~30 s
 options = { thinking_level = "low", temperature = 0 }   # thinking can't be turned off
 
+[downloads]
+folder = '%USERPROFILE%\Downloads'   # wait_for_download watches this folder (read-only)
+max_wait = 60                         # seconds; caps the model's timeout_s
+
 [log]
 path = '%LOCALAPPDATA%\pixel\pixel.db'   # outside OneDrive: it holds screen text
 store_tree = true                        # false: keep run and step rows but no tree text
@@ -55,11 +59,13 @@ history_steps = 8         # recent steps shown to the model
 max_rejected = 3          # invalid tool calls in a row before the run stops
 confirm = true            # ask before each action; --no-confirm turns it off
 # Only these apps' windows are ever read during a run and sent to the model.
-cloud_apps = ["notepad"]
+# chrome (M4): with profile = "pixel" only PIXEL's own Chrome windows are read.
+cloud_apps = ["notepad", "chrome"]
 kill_hotkey = "ctrl+alt+q"
 settle_initial = 0.2      # seconds before the first settle read
 settle_interval = 0.15    # seconds between settle reads
 settle_timeout = 3.0      # give up waiting for two identical reads after this
+page_wait = 8.0           # settle keeps reading up to this long while Chrome shows no web page yet
 
 [bridge]
 max_depth = 12        # raw UIA levels walked below the window
@@ -76,6 +82,15 @@ process = "notepad.exe"
 [apps.chrome]
 exe = "chrome.exe"
 process = "chrome.exe"
+# "pixel": PIXEL's own profile (its own logins), with a DevTools port on 127.0.0.1
+#   for page text. Only windows of that Chrome are read; your Chrome is never touched.
+# "default": your normal Chrome, accessibility tree only (Chrome 136+ refuses the
+#   DevTools port on the default profile). Any Chrome window may then be read.
+profile = "pixel"
+cdp_port = 9222
+user_data_dir = '%LOCALAPPDATA%\pixel\chrome'   # outside OneDrive: holds logins
+max_depth = 30        # web pages nest deeper than desktop apps; D2L's course menu was cut at 12
+hide_close = true     # drop the window's and tabs' Close buttons from the tree (closing lost the login)
 
 [apps.claude]
 # Store (MSIX) package: launched by app ID, since its folder changes with each update.

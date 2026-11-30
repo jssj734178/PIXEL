@@ -143,3 +143,36 @@ def test_fixture_prunes(path):
     assert text
     if path.stem.startswith("notepad"):
         assert estimate_tokens(text) < 500, f"{path.name}: {estimate_tokens(text)} tokens"
+
+
+# ---------- rule 9: Chrome's window and tab Close buttons ----------
+
+def _browser():
+    """A Chrome-like window: frame buttons, a tab with its Close, a page with a dialog Close."""
+    return n("Window", "Home - Chrome", [
+        n("Pane", "", [n("Button", "Minimize"), n("Button", "Close")]),
+        n("TabItem", "Home", [n("Button", "Close")]),
+        n("Document", "Home", [
+            n("Group", "Dialog", [n("Button", "Close"), n("Button", "OK")]),
+        ]),
+    ])
+
+
+def test_frame_close_buttons_hidden_but_page_close_kept():
+    res = prune(_browser(), hide_frame_close=True)
+    assert labels(res) == ['[1] Button "Minimize"', '[2] TabItem "Home"', '[3] Document "Home"',
+                           'Group "Dialog"', '[4] Button "Close"', '[5] Button "OK"']
+
+
+def test_frame_close_buttons_kept_by_default():
+    assert sum("Close" in line for line in labels(prune(_browser()))) == 3
+
+
+def test_deep_page_needs_a_higher_depth_limit():
+    deep = n("Hyperlink", "2C03")
+    for _ in range(20):
+        deep = n("Group", "", [deep])
+    win = n("Window", "D2L", [n("Document", "Home", [deep])])
+    assert prune(win, max_depth=12).depth_cut
+    res = prune(win, max_depth=30)
+    assert not res.depth_cut

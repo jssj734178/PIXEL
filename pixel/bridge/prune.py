@@ -20,6 +20,10 @@ Rules (see PLAN M1):
 7. Line cap: after max_elements lines, one "N more" marker line.
 8. Names cut to 60 chars, values to 80; whitespace collapsed; control,
    format, private-use and lone-surrogate characters removed.
+9. With hide_frame_close (set per app in config, e.g. Chrome): "Close" buttons
+   outside any Document (the window's and each tab's) are dropped, so the
+   model can't close the browser. Close buttons inside a web page (dialogs)
+   stay.
 
 Example output (render()):
     Window: Untitled - Notepad (notepad.exe)
@@ -49,6 +53,8 @@ TEXT_ENTRY = frozenset({"Edit", "Document", "ComboBox"})
 CONTEXT = frozenset({"Text", "Group", "Pane", "Window"})
 # Types dropped together with everything inside them.
 DROP_SUBTREE = frozenset({"TitleBar", "ScrollBar"})
+# Rule 9: button names that close a window or tab when outside a Document.
+FRAME_CLOSE = frozenset({"close", "close tab", "close window"})
 
 NAME_LIMIT = 60
 VALUE_LIMIT = 80
@@ -140,11 +146,13 @@ def _visible(node: dict) -> bool:
 class _Walker:
     """First pass: decides which raw nodes to keep. Records whether the depth limit cut anything."""
 
-    def __init__(self, max_depth: int):
+    def __init__(self, max_depth: int, hide_frame_close: bool = False):
         self.max_depth = max_depth
+        self.hide_frame_close = hide_frame_close
         self.depth_cut = False
 
-    def walk(self, node: dict, depth: int, parent_name: str) -> list[_Out]:
+    def walk(self, node: dict, depth: int, parent_name: str,
+             in_doc: bool = False) -> list[_Out]:
         """Return the kept nodes for this raw node: one _Out, its promoted children, or nothing.
 
         Returning a list (rather than one node or None) is what makes rule 4
@@ -162,10 +170,13 @@ class _Walker:
             return []
 
         name = clean_text(node.get("name"), NAME_LIMIT)
+        if (self.hide_frame_close and not in_doc and ctype == "Button"
+                and name.lower() in FRAME_CLOSE):   # rule 9
+            return []
         # Children first (depth-first), so we know whether anything below was kept.
         kids: list[_Out] = []
         for child in node.get("children", []):
-            kids.extend(self.walk(child, depth + 1, name))
+            kids.extend(self.walk(child, depth + 1, name, in_doc or ctype == "Document"))
 
         if ctype in INTERACTIVE:              # rule 2
             value = None
@@ -202,13 +213,14 @@ def _label(out: _Out) -> str:
     return label
 
 
-def prune(raw_root: dict, *, max_depth: int = 12, max_elements: int = 120) -> PruneResult:
+def prune(raw_root: dict, *, max_depth: int = 12, max_elements: int = 120,
+          hide_frame_close: bool = False) -> PruneResult:
     """Prune a raw window tree. The root is the window itself and is not listed.
 
     IDs are assigned 1, 2, 3, ... in reading order (depth-first), so they are
     only valid for this one read. The model must use IDs from the latest tree.
     """
-    walker = _Walker(max_depth)
+    walker = _Walker(max_depth, hide_frame_close)
     outs: list[_Out] = []
     for child in raw_root.get("children", []):
         outs.extend(walker.walk(child, 1, clean_text(raw_root.get("name"), NAME_LIMIT)))

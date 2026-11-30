@@ -27,6 +27,8 @@ PIXEL is a voice/text-driven agent that controls Windows apps through the access
 - Ask before adding a dependency. Prefer an existing library for the bridge (agent-eyes, Tarsier, or pywinauto) over writing UI Automation from scratch.
 - Commit after each passing milestone with a clear message.
 - When something fails on my machine, I will paste the output. Don't guess without it. Record app-specific quirks in `QUIRKS.md`.
+- Log every development problem in `PROBLEMS.md`, expected or not: what happened, whether it was expected, the cause (only if confirmed), the fix, and its status (Fixed, Workaround, Open, Untested). Add the entry when the problem is found and update it when the fix is proven.
+- While a milestone is unfinished, keep its status block in `PLAN.md` current (what's built, what's verified, open issues, next steps), so a new session can pick up where the last one stopped.
 - Keep the code simple, in four layers: bridge, loop, model adapter, config.
 
 ## Proposed layout
@@ -40,7 +42,7 @@ pixel/
   cli.py         pixel tree / pixel click / pixel run
 prompts/system.md
 tests/fixtures/
-config.toml  PLAN.md  SPEC.md  QUIRKS.md  CLAUDE.md
+config.toml  PLAN.md  SPEC.md  QUIRKS.md  PROBLEMS.md  CLAUDE.md
 ```
 
 ## Out of scope until I say so

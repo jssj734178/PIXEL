@@ -138,3 +138,16 @@ def test_translate_keys_rejects(keys):
 def test_escape_text_is_literal():
     assert actions.escape_text("a+b^c%d~(e){f}[g]") == "a{+}b{^}c{%}d{~}{(}e{)}{{}f{}}{[}g{]}"
     assert actions.escape_text("x\r\ny") == "x\ny"
+
+
+def test_depth_is_per_app_for_reads_and_clicks(monkeypatch):
+    """Reads and the click's re-read must use the same depth (M4: deep D2L links were 'stale')."""
+    from pixel import config
+    from pixel.bridge import actions
+    monkeypatch.setattr(config, "apps", lambda: {
+        "chrome": {"process": "chrome.exe", "max_depth": 30},
+        "notepad": {"process": "notepad.exe"}})
+    monkeypatch.setattr(config, "bridge", lambda: {"max_depth": 12})
+    assert actions.depth_for("Chrome.exe") == 30
+    assert actions.depth_for("notepad.exe") == 12
+    assert actions.depth_for("other.exe") == 12

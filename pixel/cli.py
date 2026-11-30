@@ -147,7 +147,7 @@ def cmd_run(args) -> int:
     from pixel import config
     from pixel.actionlog import ActionLog
     from pixel.killswitch import KillSwitch
-    from pixel.loop import Desktop, Runner
+    from pixel.loop import Desktop, Runner, course_notes
     from pixel.models import ModelError, from_config
 
     run_cfg = config.run()
@@ -181,7 +181,9 @@ def cmd_run(args) -> int:
     log_cfg = config.log()
     log = ActionLog.open(log_cfg["path"], store_tree=bool(log_cfg["store_tree"]))
     try:
-        runner = Runner(args.command, model=model, desktop=Desktop(config.apps()),
+        runner = Runner(args.command, model=model,
+                        desktop=Desktop(config.apps(), config.downloads()),
+                        notes=course_notes(args.command, config.courses()),
                         run_cfg=run_cfg, apps=config.apps(), system_prompt=system_prompt,
                         confirm=confirm, max_steps=args.max_steps, verbose=args.verbose,
                         show_prompt=args.show_prompt, kill=kill, log=log,

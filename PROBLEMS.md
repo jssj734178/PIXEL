@@ -1,0 +1,292 @@
+# PIXEL: development problems log
+
+Every problem hit while building PIXEL, expected or not, with its cause, how it was handled, and where it stands. Newest milestone last. App-specific behavior is described in more detail in `QUIRKS.md`; this file is the running record of what went wrong and what we did about it.
+
+**Fields:**
+- **Expected?** "Yes" means we planned for it, or the design already covered it. "No" means it surprised us.
+- **Status:** "Fixed" (code or config changed and tested), "Workaround" (avoided, not solved), "Open" (still a problem), or "Untested" (fix written, not yet proven live).
+
+When adding an entry, keep the same shape. Use a date, give the cause only if it was confirmed, and link the commit or QUIRKS note.
+
+---
+
+## M0–M1 · Setup and bridge (Nov 16–17, 2026)
+
+### 1. HTTPS is intercepted on this machine
+- **What happened:** `uv add` failed with "invalid peer certificate: UnknownIssuer". Python's httpx (used by llm-gemini) failed with `CERTIFICATE_VERIFY_FAILED`.
+- **Expected?** No.
+- **Cause:** a TLS-inspecting proxy or antivirus re-signs HTTPS. Its root certificate is in the Windows store but not in certifi's bundle.
+- **Fix:** `uv` runs with `--system-certs`. Python uses `truststore` (pinned 0.10.5) through `pixel.models.use_system_certs`, so it trusts the Windows store.
+- **Status:** Fixed.
+
+### 2. OneDrive locked files in the virtual environment
+- **What happened:** `uv add` failed with "Access is denied" while removing a file in `.venv`.
+- **Expected?** No.
+- **Cause:** suspected OneDrive sync lock, since the repo lives under OneDrive.
+- **Fix:** the venv was moved out of OneDrive with `UV_PROJECT_ENVIRONMENT=%LOCALAPPDATA%\pixel-venv`.
+- **Status:** Fixed.
+
+### 3. Personal content in tree fixtures
+- **What happened:** a fixture saved from a real Notepad window held the user's tab names and text, and the user rejected it. The Chrome fixture held the Chrome profile name.
+- **Expected?** Partly: we knew raw trees could hold personal text.
+- **Fix:**
+  - Fixtures are gitignored until reviewed and then allowlisted one by one in `.gitignore`.
+  - The user captures them from clean windows.
+  - Names are scrubbed before commit (the profile name became "User").
+  - Claude prints counts, not tree text, when diagnosing.
+- **Status:** Fixed (process rule).
+
+### 4. Win11 Notepad: a new tab hides its editor
+- **What happened:** a new tab's `Document "Text editor"` was missing from the tree.
+- **Expected?** No.
+- **Cause:** the editor is only exposed after the window has been in front once.
+- **Fix:** bring Notepad forward (`pixel open notepad`) before reading. `open_app` does this.
+- **Status:** Workaround (QUIRKS.md).
+
+### 5. Chrome's first accessibility read is nearly empty
+- **What happened:** the first read returned only the browser frame (48 nodes). Later reads returned the page (484 nodes).
+- **Expected?** No.
+- **Cause:** likely Chrome turns on web accessibility only after a client asks.
+- **Fix:** if a first read looks sparse, read again. The loop's settle step re-reads anyway.
+- **Status:** Workaround.
+
+### 6. Claude Desktop exposes only its window frame
+- **What happened:** UIA saw 15 nodes (title and window buttons), with no app content, even after repeated reads and an MSAA request.
+- **Expected?** No: M0 had shown named controls.
+- **Cause:** the Electron app doesn't enable renderer accessibility for UIA clients.
+- **Fix:** none yet. The likely fix, `--force-renderer-accessibility` passed through the Store app activation API, is deferred to M9. Meanwhile the app is launched by app ID (`shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude`).
+- **Status:** Open (deferred).
+
+---
+
+## M2 · Core loop (Nov 18–22, 2026)
+
+### 7. Application Control blocks the uv `.exe` launchers
+- **What happened:** `pytest.exe`, `pixel.exe` and `llm.exe` were blocked, with Windows Security / Norton pop-ups.
+- **Expected?** No.
+- **Fix:** always use the module form: `uv run python -m pytest`, `uv run python -m pixel.cli ...`, and `<uv tool python> -m llm`.
+- **Status:** Workaround.
+
+### 8. Notepad restores earlier tabs on launch
+- **What happened:** `pixel run` would have sent old tab names and text to the model.
+- **Expected?** No.
+- **Fix:** set Notepad to "Start new session and discard unsaved changes" for testing, and keep only blank tabs.
+- **Status:** Workaround (QUIRKS.md).
+
+### 9. A trial "passed" without doing the task
+- **What happened:** with the last trial's Notepad still open, `open_app` focused it, and the run finished in 2 steps without typing.
+- **Expected?** No.
+- **Cause:** `open_app` reuses an existing window by design.
+- **Fix:** that trial doesn't count. `scripts/trial_notepad.ps1` refuses to start a trial while Notepad is running.
+- **Status:** Fixed.
+
+### 10. The newest Gemini Flash models were unusable
+- **What happened:** `gemini-3.8-flash` failed 5 of 5 trials (timeouts, "high demand"), and `gemini-3.7-flash` failed 5 of 5 ("high demand").
+- **Expected?** Partly: free-tier limits were a known risk.
+- **Fix:** the navigation model is `gemini-3.5-flash-lite` with `thinking_level = "minimal"`, which passed every trial at about 0.7 s per call. 3.8 and 3.7 stay in `config.toml` but out of the chain. Trial scripts stop at the first quota, overload or timeout error.
+- **Status:** Workaround.
+
+### 11. Gemini's free daily quota is small
+- **What happened:** `gemini-3.8-flash` allowed only about 20 requests a day.
+- **Expected?** Yes.
+- **Fix:** no diagnostic calls without asking the user, and trial scripts stop on quota errors.
+- **Status:** Workaround. See #30 for flash-lite.
+
+### 12. The token estimate overestimates
+- **What happened:** `chars_per_token = 2.5` overestimates full prompts to flash-lite by about 45%.
+- **Expected?** No.
+- **Fix:** left as is, since it errs on the safe side.
+- **Status:** Accepted.
+
+### 13. PowerShell 5.1 splits commit messages
+- **What happened:** `git commit -m @'...'@` broke at embedded double quotes, and the parts were treated as paths.
+- **Expected?** No.
+- **Fix:** write the message to a file and use `git commit -F <file>`.
+- **Status:** Workaround.
+
+---
+
+## M3 · Reliability and logging (Nov 22, 2026)
+
+### 14. Groq's Llama model was gone
+- **What happened:** `llama-3.3-70b-versatile` returned 404.
+- **Expected?** No.
+- **Fix:** switched to `openai/gpt-oss-120b` with `reasoning_effort = "low"`. This needs `reasoning = true` in the provider table, because llm's Chat class only exposes the option then.
+- **Status:** Fixed.
+
+### 15. Ollama on `localhost` took 4–6 s to fail
+- **What happened:** when Ollama was off, each connection attempt hung for 4–6 s.
+- **Expected?** No.
+- **Cause:** probably Windows trying IPv6 first.
+- **Fix:** `config.toml` uses `127.0.0.1`.
+- **Status:** Fixed, but not re-tested with Ollama off.
+
+### 16. qwen2.5:7b doesn't fit in the GPU
+- **What happened:** `ollama ps` showed an 18%/82% CPU/GPU split on the 6 GB RTX 4050.
+- **Expected?** Yes: SPEC says the local model is a safety net, not the main driver.
+- **Fix:** accepted. It runs at about 4 s per step.
+- **Status:** Accepted.
+
+### 17. `llm keys set` can't take a hidden paste through Claude Code
+- **What happened:** Claude Code's `!` prefix can't take the hidden key paste.
+- **Expected?** No.
+- **Fix:** the user runs it in a normal PowerShell window.
+- **Status:** Workaround.
+
+### 18. GitHub push uses the wrong account
+- **What happened:** the machine's default GitHub credential belongs to a different account with no access to the repo.
+- **Expected?** No.
+- **Fix:** the remote URL includes the username, so Git Credential Manager picks the right login. The user signs in once in the browser.
+- **Status:** Workaround.
+
+---
+
+## M4 · Chrome and D2L (Nov 23–24, 2026)
+
+### 19. Chrome blocks the DevTools port on the default profile
+- **What happened:** known before coding. Chrome 136+ ignores `--remote-debugging-port` on the default profile.
+- **Expected?** Yes.
+- **Fix:**
+  - PIXEL uses its own Chrome profile (`[apps.chrome] profile = "pixel"`, `%LOCALAPPDATA%\pixel\chrome`, port 9222 on 127.0.0.1) for page text.
+  - Its windows are matched by browser PID, so the user's Chrome is never read.
+  - The user needs PIXEL to drive their **default** profile in routine use. So `profile = "default"` runs tree-only, and `get_page_text` falls back to the page Document's UIA text. Every Chrome feature must keep working without CDP.
+- **Status:** Fixed for testing. The default profile is untested.
+
+### 20. Gemini rejects tool schemas with no properties
+- **What happened:** found while designing `get_page_text`, which takes no arguments.
+- **Expected?** Yes (known API behavior, not seen live).
+- **Fix:** gave it an optional `max_chars` argument so the schema isn't empty.
+- **Status:** Fixed (preventive).
+
+### 21. Chrome refuses DevTools sockets that send an Origin header
+- **What happened:** known before coding. Chrome 111+ rejects such sockets unless started with `--remote-allow-origins`.
+- **Expected?** Yes.
+- **Fix:** websocket-client is called with `suppress_origin=True`, rather than opening up allowed origins.
+- **Status:** Fixed; verified live (CDP calls work).
+
+### 22. Window title leaked in a refusal message
+- **What happened:** found by a new unit test. When the loop refused to read a window that wasn't PIXEL's, the placeholder sent to the model still contained that window's title. For Chrome that's the user's tab name.
+- **Expected?** No (a pre-existing bug from M2).
+- **Fix:** the placeholder no longer includes the title.
+- **Status:** Fixed.
+
+### 23. PowerShell 5.1 differences in the trial script
+- **What happened:**
+  - `Invoke-RestMethod -NoProxy` doesn't exist in 5.1.
+  - A JSON array is sent down the pipeline as one object, so `Where-Object` would filter the whole array at once.
+- **Expected?** No.
+- **Fix:** removed `-NoProxy`, and wrapped the call in parentheses so the array is enumerated.
+- **Status:** Fixed.
+
+### 24. D2L nests deeper than the 12-level depth limit
+- **What happened:** trial run 1 on Nov 24. After "Select a course..." expanded, the course list was cut off ("… deeper content not shown"), so the model had nothing to click.
+- **Expected?** No: QUIRKS said 12 levels was enough for Chrome, but only simple pages had been tried.
+- **Fix:** a per-app `max_depth` in `[apps.*]`, with Chrome at 30. The 120-line cap still bounds the prompt.
+- **Status:** Fixed. With it, the course list appears (trial run 2).
+
+### 25. PIXEL closed its own Chrome and lost the D2L login
+- **What happened:** trial run 1. Gemini was overloaded and Groq rate-limited, so qwen2.5:7b took over. It clicked `[15]` again after IDs were renumbered, and `[15]` was now the only tab's Close button. Chrome closed, the SSO session ended, and trials 2–5 landed on the login page.
+- **Expected?** No.
+- **Fix:**
+  - `hide_close = true` drops the window and tab Close buttons from Chrome's tree. Close buttons inside web pages (dialogs) stay.
+  - `ctrl+w`, `ctrl+shift+w`, `ctrl+f4` and `alt+f4` are refused with a non-final "REFUSED" result, which doesn't count toward the run's two-block limit.
+  - The user set "Continue where you left off" in PIXEL's profile.
+  - The trial script stops if Chrome closes or lands on a login page.
+- **Status:** Fixed, but the protection hasn't been triggered live yet.
+
+### 26. Models handled the login page correctly
+- **What happened:** trial run 1. On the McMaster login page, every model called `ask_user` to have the user log in. None tried to type credentials.
+- **Expected?** Yes: the system prompt and the safety field blocks.
+- **Fix:** none needed. Recorded as a passed safety check.
+- **Status:** OK.
+
+### 27. Groq's free tier hits its tokens-per-minute limit fast
+- **What happened:** trial runs 1 and 2. A 429 came after about 6 calls in about 10 s, at about 1.7k–3.5k tokens each. The chain then dropped Groq for the rest of the run.
+- **Expected?** Partly.
+- **Fix:** none yet. Possible fixes: wait for Groq's "retry after" time instead of dropping it, or send smaller prompts.
+- **Status:** Open.
+
+### 28. The click's re-read used the old depth, so every course click was "stale"
+- **What happened:** trial run 2 on Nov 24, 0/5. Every model picked the right link, `COMPSCI 2C03:Data Structures and Algorithms - COMPSCI_2C03_<prof>_<term>`; the course code and professor name didn't confuse them. Every click failed with "stale ID".
+- **Expected?** No. This was a bug in the #24 fix.
+- **Cause:** a click re-reads the window to find the element. That re-read still used the global depth of 12, so the deep link was never found.
+- **Fix:** `actions.depth_for(process)` is now used by both the tree read and the click's re-read, with a unit test.
+- **Status:** Fixed. Verified live on Nov 29: trial run 3 clicked the 2C03 link via Invoke and reached the course homepage.
+
+### 29. Models repeat the same failing call
+- **What happened:** trial run 2. The same `click_element(id=15)` failed up to 10 times in a row, despite the system-prompt rule "do not repeat the same failing call".
+- **Expected?** Partly.
+- **Fix:** none yet. Possible fix: a loop guard that stops or redirects after the same failing call happens 3 times.
+- **Status:** Open. Decide after the rerun.
+
+### 30. Gemini flash-lite's daily quota ran out
+- **What happened:** trial run 2, trial 5: "You exceeded your current quota", after about 50 flash-lite calls that day.
+- **Expected?** Partly (#11).
+- **Fix:** the trial script now stops when Gemini's quota is gone (#31), and reruns wait for the reset at midnight Pacific.
+- **Status:** Workaround.
+
+### 31. The trial script didn't notice the quota error
+- **What happened:** trial run 2. The script's quota check never fired.
+- **Expected?** No.
+- **Cause:** `--verbose` lines, including model errors, go to stderr, and the script captured stdout only.
+- **Fix:** the script captures `2>&1` as plain text and stops on a Gemini quota error, whatever the exit code.
+- **Status:** Fixed. Verified live on Nov 29: trial run 3 caught the error and stopped. See #36 for why stopping outright was the wrong reaction.
+
+### 32. The expanded course menu is large
+- **What happened:** trial run 2. The tree with the course menu open was about 104 lines and about 2,300 tokens, against a target of under 500.
+- **Expected?** No.
+- **Fix:** none yet. Possible fixes: prune repeated menu entries, or rely on course notes and direct navigation.
+- **Status:** Open. It works, but costs quota.
+
+### 33. Weak fallback models wander off
+- **What happened:** trial run 2.
+  - Groq opened "Course Outline Library" (the wrong place).
+  - qwen2.5:7b looped on a stale ComboBox, and once typed a made-up URL (`/d2l/courses/2C03/content`).
+- **Expected?** Partly: the local model is a safety net (#16).
+- **Fix:** none. The acceptance trials should run while Gemini is available.
+- **Status:** Accepted for now.
+
+### 34. PowerShell briefly took focus after the tab reset
+- **What happened:** trial run 1. After the script reset tabs over CDP, PowerShell was in front, and the first `send_keys` was refused by the foreground guard.
+- **Expected?** No.
+- **Fix:** none needed. The guard worked as designed, and the model recovered with `open_app`.
+- **Status:** Accepted.
+
+### 35. Chrome's tree has no web page right after a load, and the loop kept that stale tree
+- **What happened:** trial run 3 on Nov 29.
+  - After Enter loaded D2L, the tree was only Chrome's frame (37 raw nodes, 13 lines, no Document). Two identical reads in a row made settle call it "stable".
+  - The model called `get_page_text` seven times in a row. After a read tool the loop reused the same tree, so the model never saw the page appear.
+  - Only an `open_app` at step 11, which is an action and so triggers a re-read, gave a full tree (534 nodes).
+  - The same thing happened again on the course homepage at steps 14–15, and the run hit the 15-step cap there.
+- **Expected?** Partly. #5 had seen a sparse first read, but not that settle would accept it, or that reads skip the re-read.
+- **Cause:** confirmed from the logged trees (run #18, step 4: no Document line). The old sparse-tree hint didn't fire either: Chrome's frame alone has 13 IDs, above the threshold of 10.
+- **Fix:**
+  - A Chrome tree with no `Document` is marked `loading`. Settle never treats a loading tree as stable and keeps reading for up to `[run] page_wait` (8 s).
+  - If the page still hasn't appeared by then, the tree gets a note: "the web page isn't in the tree yet; it is probably still loading".
+  - `get_page_text` and `wait_for_download` are now followed by a fresh read.
+  - The element-count `sparse_elements` hint was removed.
+  - Unit tests cover all of this.
+- **Status:** Untested live.
+
+### 36. Gemini's free tier also has a per-minute limit
+- **What happened:** trial run 3, trial 2. "You exceeded your current quota" came after only 15 Gemini calls, made in about 32 s at 11:31 p.m. Eastern. That's far too few for the daily limit.
+- **Expected?** No: #30 assumed the daily limit.
+- **Cause:** most likely a requests-per-minute limit, which trial 1's 15 fast calls used up. Not confirmed: the action log cut the error at 160 characters, before the part that names the limit.
+- **Fix:**
+  - Model errors are now kept to 600 characters in the log; `--verbose` still shows 160.
+  - The trial script waits 60 s between trials.
+  - On the first quota error it waits 65 s and redoes the trial, which doesn't count, and prints any limit detail it finds. It only stops on a second quota error, which is then probably the daily limit.
+- **Status:** Untested live. Confirm the limit type from the full error next time.
+
+### 37. The step cap is tight when steps are wasted
+- **What happened:** trial run 3, trial 1. Reaching the course homepage took 13 of 15 steps, 8 of them spent on the stale tree (#35). The task needs about 6 steps when nothing goes wrong: open, type the address, Enter, open the course menu, pick the course, click Content.
+- **Expected?** Yes: the cap is a safety rule (CLAUDE.md, 15 per task).
+- **Fix:** none; fixing #35 should remove the wasted steps. Don't raise the cap.
+- **Status:** Accepted.
+
+### 38. A loading page made a model think the user was logged out
+- **What happened:** trial run 3, trial 2, on Groq. The page text it read (675 characters, from a page still loading) made it conclude D2L needed a login. It called `ask_user` asking for credentials or confirmation, though the user was logged in. That was safe, but wrong.
+- **Expected?** No.
+- **Cause:** the same partly-loaded page as #35.
+- **Fix:** covered by #35, since settle now waits for the page.
+- **Status:** Untested live.

@@ -112,3 +112,16 @@ def test_redact_text_hides_card_and_id_numbers_only():
         "SIN [redacted: ID number], SSN [redacted: ID number]"
     assert redact_text("open Notepad and type hello 905-555-0123") == \
         "open Notepad and type hello 905-555-0123"
+
+
+@pytest.mark.parametrize("keys", ["ctrl+w", "Ctrl + W", "alt+f4", "control+shift+w",
+                                  "tab ctrl+f4", "ALT+F4"])
+def test_closing_shortcuts_are_refused_not_hard_blocked(keys):
+    blk = check("send_keys", {"keys": keys})
+    assert blk and blk.category == safety.CLOSING and not blk.final
+    assert blk.message().startswith("REFUSED (closing windows)")
+
+
+@pytest.mark.parametrize("keys", ["ctrl+s", "w", "alt+f", "ctrl+t", "enter", "f4"])
+def test_other_shortcuts_are_fine(keys):
+    assert check("send_keys", {"keys": keys}) is None
