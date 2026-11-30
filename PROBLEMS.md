@@ -307,5 +307,34 @@ When adding an entry, keep the same shape. Use a date, give the cause only if it
 - **What happened:** trial run 4, trial 1. The run started on the McMaster login page. The model clicked "MacID", then went back and clicked "Login with Office 365". The user's existing Microsoft session signed it in, no credentials were typed, and the trial passed.
 - **Expected?** No.
 - **Safety:** within the rules. No credential or ID text was typed, and password fields stay hard-blocked. But PIXEL completed a login flow on its own.
-- **Fix:** none. Whether PIXEL may click SSO sign-in buttons is the user's call; `ask_user` on login pages is the alternative.
-- **Status:** Open (needs a decision).
+- **Decision (Nov 30):** the user allows PIXEL to sign in through SSO by itself.
+- **Fix:** `prompts/system.md` now says the model may click a single sign-on button and let the existing session sign in. It must never type a username, password or code, and must call `ask_user` if signing in needs any typing. Password fields stay hard-blocked in `safety.py`.
+- **Status:** Fixed (rule written down; the behavior was already seen live).
+
+### 42. On the login page, the model kept clicking "MacID"
+- **What happened:** the first default-profile hand test on Nov 30 (log row #25), on the user's normal Chrome. It started logged out. On the McMaster login page the model clicked "MacID" three times. Each click opened the UTS "help with your MacID" page in a new tab, and the model switched back to the login tab and clicked it again. The user stopped it at step 9. The user spotted the cause: the right link is "Avenue to Learn", then "Login with Office 365", which is what trial run 4's trial 1 did.
+- **Expected?** No.
+- **Cause:** confirmed from the log. "MacID" looks like the sign-in choice but is a help link. This is also an example of #29 (repeating a failing pattern), except that here each click "succeeded".
+- **Fix:**
+  - `courses.toml` now takes general `notes`, which always go into the prompt, ahead of sites and course hints. The first note says: on the McMaster Login page, don't click 'MacID'; click 'Avenue to Learn', then 'Login with Office 365'.
+  - The template in `courses.example.toml` has the same note, and there is a unit test.
+  - Opening Chrome, typing the address and pressing Enter all worked in default mode.
+- **Status:** Fixed. Verified live on Nov 30 (log rows #26 and #27): both runs clicked 'Avenue to Learn', then 'Login with Office 365', and never 'MacID'. The three UTS tabs from the first run were left open in the user's Chrome.
+
+### 43. Default-profile trees include the user's account details
+- **What happened:** same run. Chrome's New Tab page in the user's normal profile exposes the Google account button, with the user's name and email, the profile name, and the user's shortcut tiles. The whole tree went to Gemini after the user approved the send.
+- **Expected?** Partly: default mode reads the user's real Chrome by design (#19), but the email address wasn't anticipated.
+- **Fix:** none yet. Possible fixes: redact email addresses in tree text before it's sent (like `safety.redact_text` does for card numbers), or start runs from a page other than New Tab.
+- **Status:** Open (privacy). Raise with the user before default mode is used routinely.
+
+### 44. Microsoft asked for a password, and PIXEL correctly stopped
+- **What happened:** default-profile run on Nov 30 (log row #26). After "Login with Office 365", Microsoft showed "Enter password" ("Your organizational policy requires you to sign in again…"), with a password field. The model called `ask_user` to have the user sign in. The user did, and the next run (#27) passed.
+- **Expected?** Yes. This is the SSO rule from #41: click sign-on buttons, never type a password, and ask if typing is needed. Password fields are also hard-blocked in `safety.py`.
+- **Fix:** none needed. Recorded as a passed safety check.
+- **Status:** OK.
+
+### 45. Confirm prompts leave the terminal in front
+- **What happened:** default-profile runs on Nov 30. After the user answered the confirm prompt for `get_page_text`, the next tree carried "(the chrome window is not in front)", because the terminal kept focus. The loop only brings the target window back before keystroke tools (`type_text`, `send_keys`), not before reads or clicks. Clicks use UIA patterns and still worked.
+- **Expected?** Partly: this is known M2 behavior, and reads don't need focus.
+- **Fix:** none needed so far.
+- **Status:** Accepted (cosmetic in confirm mode).

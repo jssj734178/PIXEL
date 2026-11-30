@@ -73,7 +73,10 @@ uv, `llm` with Gemini (`gemini-3.8-flash` works), repo, spec and plan files, and
   - Each run ended on the course's content page, "Course Outline - COMPSCI 2C03…", with a `/d2l/le/content/` URL.
   - There were no quota errors with the 60 s pauses.
   - 300 unit tests pass.
-  - Still to do by hand: one run with `profile = "default"` on the user's normal Chrome.
+  - Default-profile hand test (Nov 30, user's normal Chrome, confirm mode): passed in 8 steps (log row #27), tree-only, with page text through the UIA fallback. It took two tries first:
+    - The first run looped on the login page's 'MacID' help link (PROBLEMS.md #42). Fixed with a general note in `courses.toml`.
+    - The second stopped correctly at a Microsoft password prompt (#44).
+    - `config.toml` is back to `profile = "pixel"`.
 - **History:** three earlier runs failed; every cause is in `PROBLEMS.md` (#19–#41), and app details are in `QUIRKS.md` (Chrome).
   - Built:
     - `pixel/bridge/cdp.py`: page text and the browser PID. Only two CDP methods are allowed, and `Runtime.evaluate` runs one fixed expression.
@@ -118,10 +121,9 @@ uv, `llm` with Gemini (`gemini-3.8-flash` works), repo, spec and plan files, and
     - Groq's tokens-per-minute limit (#27);
     - about 9 s wasted on the blank tab (#39);
     - an occasional early settle after a click (#40);
-    - whether PIXEL may click SSO sign-in buttons, which is the user's decision (#41).
-  - Remaining hand checks:
-    - set `profile = "default"` and run the task once by hand on the user's normal Chrome (confirm mode on);
-    - optionally, capture D2L fixtures (`pixel tree --delay 3 --save tests/fixtures/d2l_home.json`) for the user to review.
+    - SSO sign-in is allowed, but typing credentials is never allowed (decided Nov 30, #41).
+    - default-profile trees include the user's name and email (#43, privacy; raise before routine use).
+  - Optional later: capture D2L fixtures (`pixel tree --delay 3 --save tests/fixtures/d2l_home.json`) for the user to review.
 
 ### M5 · Text overlay
 

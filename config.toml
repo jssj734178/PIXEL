@@ -86,7 +86,7 @@ process = "chrome.exe"
 #   for page text. Only windows of that Chrome are read; your Chrome is never touched.
 # "default": your normal Chrome, accessibility tree only (Chrome 136+ refuses the
 #   DevTools port on the default profile). Any Chrome window may then be read.
-profile = "pixel"
+profile = "pixel"     # "default" passed its hand test on Nov 30 (log row #27); trial_d2l.ps1 needs "pixel"
 cdp_port = 9222
 user_data_dir = '%LOCALAPPDATA%\pixel\chrome'   # outside OneDrive: holds logins
 max_depth = 30        # web pages nest deeper than desktop apps; D2L's course menu was cut at 12

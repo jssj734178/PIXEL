@@ -239,11 +239,12 @@ def summarize(name: str, args: dict, res: dict) -> str:
 def course_notes(command: str, data: dict) -> str:
     """The user's notes (courses.toml) relevant to this command, as prompt lines.
 
-    Every [sites] entry is included (they're short). A course is included when
-    its code or name appears in the command, e.g. "2C03" in "go to 2C03".
-    Returns "" when there is nothing to add.
+    Every general note and every [sites] entry is included (they're short). A
+    course is included when its code or name appears in the command, e.g.
+    "2C03" in "go to 2C03". Returns "" when there is nothing to add.
     """
-    lines = [f"- site {name}: {url}" for name, url in (data.get("sites") or {}).items()]
+    lines = [f"- note: {n}" for n in (data.get("notes") or [])]
+    lines += [f"- site {name}: {url}" for name, url in (data.get("sites") or {}).items()]
     for code, c in (data.get("courses") or {}).items():
         c = c if isinstance(c, dict) else {}
         keys = [str(code)] + ([str(c["name"])] if c.get("name") else [])

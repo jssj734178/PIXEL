@@ -1,6 +1,12 @@
 # Copy to courses.toml (gitignored) and edit. PIXEL adds these notes to the
-# prompt: every [sites] entry, plus any course whose code or name appears in
-# the command ("go to 2C03"). Write them as plain hints for the model.
+# prompt: every general note and [sites] entry, plus any course whose code or
+# name appears in the command ("go to 2C03"). Write them as plain hints for the
+# model.
+
+# General notes, always added. (In TOML, top-level keys come before any [table].)
+notes = [
+  "On the McMaster 'Login' page, do NOT click 'MacID': it opens a MacID help page (UTS) in a new tab. Click the 'Avenue to Learn' link instead, then 'Login with Office 365'.",
+]
 
 [sites]
 d2l = "https://avenue.cllmcmaster.ca/d2l/home"

@@ -131,13 +131,16 @@ def downloads() -> dict:
 
 @lru_cache(maxsize=1)
 def courses() -> dict:
-    """courses.toml: {"sites": {name: url}, "courses": {code: {"name", "hints"}}}.
+    """courses.toml: {"notes": [str], "sites": {name: url}, "courses": {code: {"name", "hints"}}}.
 
-    The file is gitignored (it is personal); courses.example.toml shows the
-    format. Missing file: both tables are empty.
+    "notes" are general hints that always go into the prompt (e.g. how to get
+    past a login page). The file is gitignored (it is personal);
+    courses.example.toml shows the format. Missing file: everything is empty.
     """
     data: dict = {}
     if COURSES_PATH.exists():
         with COURSES_PATH.open("rb") as f:
             data = tomllib.load(f)
-    return {"sites": dict(data.get("sites", {})), "courses": dict(data.get("courses", {}))}
+    notes = data.get("notes", [])
+    return {"notes": [str(n) for n in notes] if isinstance(notes, list) else [str(notes)],
+            "sites": dict(data.get("sites", {})), "courses": dict(data.get("courses", {}))}

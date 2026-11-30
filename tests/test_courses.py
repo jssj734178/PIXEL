@@ -31,7 +31,7 @@ def test_missing_courses_file_is_empty(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "COURSES_PATH", tmp_path / "courses.toml")
     config.courses.cache_clear()
     try:
-        assert config.courses() == {"sites": {}, "courses": {}}
+        assert config.courses() == {"notes": [], "sites": {}, "courses": {}}
         (tmp_path / "courses.toml").write_text(
             '[sites]\nd2l = "https://d2l.example"\n[courses."2C03"]\nname = "X"\n',
             encoding="utf-8")
@@ -53,3 +53,11 @@ def test_default_profile_has_no_port_or_args():
     spec = config._app({"exe": "chrome.exe", "process": "chrome.exe", "profile": "default",
                         "cdp_port": 9222})
     assert "cdp_port" not in spec and spec["args"] == []
+
+
+def test_general_notes_always_come_first():
+    data = {**DATA, "notes": ["On the login page click 'Avenue to Learn', not 'MacID'"]}
+    lines = course_notes("open my email", data).splitlines()
+    assert lines[0] == "- note: On the login page click 'Avenue to Learn', not 'MacID'"
+    assert lines[1] == "- site d2l: https://d2l.example"
+    assert not any("course" in line for line in lines)   # no course named in the command
