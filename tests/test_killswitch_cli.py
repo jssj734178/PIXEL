@@ -16,6 +16,23 @@ def test_bad_hotkeys_rejected(bad):
         parse_hotkey(bad)
 
 
+def test_parse_overlay_hotkey_space():
+    assert parse_hotkey("ctrl+alt+space", "overlay hotkey") == (
+        MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x20)
+
+
+def test_hotkey_errors_name_the_setting():
+    with pytest.raises(ValueError, match="overlay hotkey"):
+        parse_hotkey("space", "overlay hotkey")
+    with pytest.raises(ValueError, match="kill hotkey"):
+        parse_hotkey("win+q")
+
+
+def test_overlay_args():
+    a = build_parser().parse_args(["overlay", "-v", "--max-steps", "5"])
+    assert a.verbose and a.max_steps == 5 and not a.no_confirm
+
+
 def test_run_args():
     a = build_parser().parse_args(["run", "open Notepad and type hello", "-v",
                                    "--no-confirm", "--max-steps", "2"])

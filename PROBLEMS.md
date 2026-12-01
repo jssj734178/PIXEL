@@ -338,3 +338,24 @@ When adding an entry, keep the same shape. Use a date, give the cause only if it
 - **Expected?** Partly: this is known M2 behavior, and reads don't need focus.
 - **Fix:** none needed so far.
 - **Status:** Accepted (cosmetic in confirm mode).
+
+## M5 · Text overlay (Nov 30, 2026)
+
+### 46. The overlay's window code can't be unit-tested
+- **What happened:** the bar and the status window (Tk plus Win32 window styles) need a real desktop. The hotkey's focus behaviour also needs one: whether the bar gets focus, whether the status window takes it, and whether focus comes back after a submit or an answer. None of this can run in pytest, and live tests on the user's desktop wait for the user (desktop-courtesy rule).
+- **Expected?** Yes.
+- **Fix:** the testable parts were pulled out of the window code: `Stream`, `status_from_line`, `ConfirmBridge`, `restore_focus`, `handle_message` and `run_task`'s wiring. They have 25 unit tests. `-v` prints what the hand test needs: whether the bar got focus, whether focus changed when the status window was shown, and whether focus came back.
+- **Status:** Untested (waiting for the user's hand test).
+
+### 47. A worker thread for UI Automation
+- **What happened:** the overlay's main thread runs Tk, so tasks run on a worker thread. pywinauto's COM objects are tied to the thread that creates them.
+- **Expected?** Yes (a design risk in the M5 plan).
+- **Fix:** there's one long-lived worker thread instead of one per submit. It imports the bridge first, so comtypes sets up COM there. It does every UIA call, including giving focus back, so COM objects never cross threads.
+- **Status:** Untested.
+
+### 48. Ctrl+Alt+Space opens the Claude desktop app
+- **What happened:** first hand test, Nov 30. The user pressed the overlay hotkey (Ctrl+Alt+Space) and the Claude desktop app opened instead of PIXEL's bar.
+- **Expected?** No. The default hotkey was picked without checking the user's other apps.
+- **Cause:** most likely the Claude desktop app's own global shortcut (quick entry) uses the same keys. Windows gives a hotkey to whichever app registers it first. Not yet confirmed from the overlay's console output: if PIXEL lost the hotkey, `pixel overlay` should have printed "overlay hotkey unavailable … another app may already use it" and exited.
+- **Fix:** the default is now Ctrl+Alt+P, chosen by the user, in `config.toml` and `config.py`. The console prints an error if any other app holds the key.
+- **Status:** Untested (waiting for the hand test).

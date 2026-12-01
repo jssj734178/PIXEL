@@ -10,7 +10,7 @@ Primary target: Windows 11, developed and run natively (never from WSL). Linux a
 
 ## Layers
 
-1. **Input.** v0.1 is a terminal command (`pixel run "..."`). A hotkey text bar, then voice (wake word + local Whisper), come later.
+1. **Input.** v0.1 is a terminal command (`pixel run "..."`). M5 adds a hotkey text bar (`pixel overlay`, default Ctrl+Alt+P) that calls the same `run_task` pipeline. Voice (wake word + local Whisper) comes later.
 2. **Bridge.** Local Python code that reads the accessibility tree and performs click, type, and key actions through Windows UI Automation. Built on an existing library (agent-eyes, Tarsier, or pywinauto, chosen in M1).
 3. **Model adapter.** The `llm` library routes calls to whichever provider is configured. Model names live in `config.toml`.
 4. **Loop.** Read the pruned tree, call the model with the tool menu, validate and execute the returned action, wait for the UI to settle, read again. Stop on `finish`, on `ask_user`, or at the step cap.

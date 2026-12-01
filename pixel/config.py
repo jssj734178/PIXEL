@@ -1,7 +1,7 @@
 """Reads config.toml from the project root.
 
 Config layer. Every other module gets settings through the small accessor
-functions at the bottom (bridge(), apps(), run(), models(), log(), downloads(),
+functions at the bottom (bridge(), apps(), run(), overlay(), models(), log(), downloads(),
 courses()), never by opening config.toml itself. courses() reads the separate,
 gitignored courses.toml (personal notes about your courses and sites).
 
@@ -37,6 +37,10 @@ _DEFAULT_RUN = {
     "settle_timeout": 3.0,
     "page_wait": 8.0,           # seconds settle keeps reading a Chrome window with no page yet
 }
+_DEFAULT_OVERLAY = {
+    "hotkey": "ctrl+alt+p",       # opens the text bar (M5); ctrl+alt+space is the Claude app's
+    "status_seconds": 8,          # the status window hides this long after a run ends
+}
 _DEFAULT_DOWNLOADS = {"folder": r"%USERPROFILE%\Downloads", "max_wait": 60}
 _DEFAULT_LOG = {
     "path": r"%LOCALAPPDATA%\pixel\pixel.db",   # outside OneDrive: it holds screen text
@@ -62,6 +66,7 @@ def load() -> dict:
     data["log"] = {**_DEFAULT_LOG, **data.get("log", {})}
     # Turn %LOCALAPPDATA% etc. into a real path.
     data["log"]["path"] = os.path.expandvars(str(data["log"]["path"]))
+    data["overlay"] = {**_DEFAULT_OVERLAY, **data.get("overlay", {})}
     data["downloads"] = {**_DEFAULT_DOWNLOADS, **data.get("downloads", {})}
     data["downloads"]["folder"] = os.path.expandvars(str(data["downloads"]["folder"]))
     data["apps"] = {k: _app(v) for k, v in data.get("apps", {}).items()}
@@ -109,6 +114,11 @@ def apps() -> dict:
 def run() -> dict:
     """[run]: step cap, confirm mode, cloud_apps allowlist, kill hotkey, settle timing."""
     return load()["run"]
+
+
+def overlay() -> dict:
+    """[overlay]: the text bar's hotkey and how long the status window stays up (M5)."""
+    return load()["overlay"]
 
 
 def models() -> dict:

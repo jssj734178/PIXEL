@@ -67,8 +67,13 @@ settle_interval = 0.15    # seconds between settle reads
 settle_timeout = 3.0      # give up waiting for two identical reads after this
 page_wait = 8.0           # settle keeps reading up to this long while Chrome shows no web page yet
 
+[overlay]
+# pixel overlay (M5): this hotkey opens the text bar over any app.
+hotkey = "ctrl+alt+p"          # not ctrl+alt+space: the Claude app uses it (PROBLEMS.md #48)
+status_seconds = 8        # the status window hides this long after a run ends
+
 [bridge]
-max_depth = 12        # raw UIA levels walked below the window
+max_depth = 12       # raw UIA levels walked below the window
 max_elements = 120    # lines kept per read (interactive + context)
 chars_per_token = 2.5 # token estimate divisor; measured 2.4 to 2.6 on gemini-3.8-flash (M2)
 

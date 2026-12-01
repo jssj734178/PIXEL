@@ -1,4 +1,4 @@
-"""pixel window | tree | click | type | keys | open | run | log
+"""pixel window | tree | click | type | keys | open | run | overlay | log
 
 Also runs as `python -m pixel.cli ...`, which avoids the pixel.exe launcher
 (blocked by Application Control on this machine, see QUIRKS.md).
@@ -6,6 +6,7 @@ Also runs as `python -m pixel.cli ...`, which avoids the pixel.exe launcher
 Each subcommand is a cmd_* function, wired up in build_parser() at the bottom.
     window, tree, click, type, keys, open   one bridge tool by hand (M1)
     run                                     the full model loop (loop.Runner)
+    overlay                                 hotkey text bar, same loop (M5)
     log                                     show the SQLite action log
 Bridge imports are inside each function so `pixel --help` and `pixel log`
 start fast and don't load UI Automation.
@@ -136,13 +137,20 @@ def cmd_open(args) -> int:
     return _result(args, res)
 
 
-def cmd_run(args) -> int:
-    """pixel run "task": set everything up and hand over to loop.Runner.
+def run_task(command: str, *, no_confirm: bool = False, max_steps: int | None = None,
+             verbose: bool = False, show_prompt: bool = False, simulate=(),
+             input_fn=input, out=None, err=None, on_kill=None) -> int:
+    """Set everything up for one task and hand over to loop.Runner. Returns the exit code.
+
+    Shared by `pixel run` (terminal I/O) and `pixel overlay` (its own
+    input_fn / out / err), so both go through exactly the same pipeline.
 
     Order: check flags, build the model chain from config (with any
     --simulate-fail wrappers), load the system prompt, start the kill hotkey
     (refusing --no-confirm without it), open the action log, run. The hotkey
     and log are always cleaned up in `finally`, even after a crash.
+    on_kill(kill) is called with the run's KillSwitch once it exists, so the
+    overlay can stop a run from outside (its own Ctrl+C or shutdown).
     """
     from pixel import config
     from pixel.actionlog import ActionLog
@@ -150,23 +158,23 @@ def cmd_run(args) -> int:
     from pixel.loop import Desktop, Runner, course_notes
     from pixel.models import ModelError, from_config
 
+    err = err or sys.stderr
     run_cfg = config.run()
-    confirm = bool(run_cfg["confirm"]) and not args.no_confirm
-    if args.max_steps is not None and args.max_steps < 1:
-        print("error: --max-steps must be at least 1", file=sys.stderr)
+    confirm = bool(run_cfg["confirm"]) and not no_confirm
+    if max_steps is not None and max_steps < 1:
+        print("error: --max-steps must be at least 1", file=err)
         return 1
-    if args.max_steps and args.max_steps > run_cfg["step_cap"]:
-        print(f"note: --max-steps can only lower the cap; using {run_cfg['step_cap']}",
-              file=sys.stderr)
+    if max_steps and max_steps > run_cfg["step_cap"]:
+        print(f"note: --max-steps can only lower the cap; using {run_cfg['step_cap']}", file=err)
 
     missing = [a for a in run_cfg["cloud_apps"] if a not in config.apps()]
     if missing:
         print(f"warning: run.cloud_apps lists apps with no [apps.*] entry: {', '.join(missing)}",
-              file=sys.stderr)
+              file=err)
     try:
-        model = from_config(config.models(), simulate=args.simulate_fail or ())
+        model = from_config(config.models(), simulate=simulate or ())
     except ModelError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {exc}", file=err)
         return 1
     system_prompt = (config.PROJECT_ROOT / "prompts" / "system.md").read_text(encoding="utf-8")
 
@@ -174,24 +182,41 @@ def cmd_run(args) -> int:
     if not kill.start():
         if not confirm:
             print(f"error: kill hotkey unavailable ({kill.error}); "
-                  "refusing to run with --no-confirm", file=sys.stderr)
+                  "refusing to run with --no-confirm", file=err)
             return 1
         print(f"warning: kill hotkey unavailable ({kill.error}); confirm mode still asks "
-              "before every action", file=sys.stderr)
+              "before every action", file=err)
+    if on_kill is not None:
+        on_kill(kill)
     log_cfg = config.log()
     log = ActionLog.open(log_cfg["path"], store_tree=bool(log_cfg["store_tree"]))
     try:
-        runner = Runner(args.command, model=model,
+        runner = Runner(command, model=model,
                         desktop=Desktop(config.apps(), config.downloads()),
-                        notes=course_notes(args.command, config.courses()),
+                        notes=course_notes(command, config.courses()),
                         run_cfg=run_cfg, apps=config.apps(), system_prompt=system_prompt,
-                        confirm=confirm, max_steps=args.max_steps, verbose=args.verbose,
-                        show_prompt=args.show_prompt, kill=kill, log=log,
-                        chars_per_token=config.bridge()["chars_per_token"])
+                        confirm=confirm, max_steps=max_steps, verbose=verbose,
+                        show_prompt=show_prompt, kill=kill, log=log,
+                        chars_per_token=config.bridge()["chars_per_token"],
+                        input_fn=input_fn, out=out, err=err)
         return runner.run()
     finally:
         kill.stop()
         log.close()
+
+
+def cmd_run(args) -> int:
+    """pixel run "task": run_task() with terminal input and output."""
+    return run_task(args.command, no_confirm=args.no_confirm, max_steps=args.max_steps,
+                    verbose=args.verbose, show_prompt=args.show_prompt,
+                    simulate=args.simulate_fail or ())
+
+
+def cmd_overlay(args) -> int:
+    """pixel overlay: the hotkey text bar (M5). Runs until Ctrl+C in this console."""
+    from pixel.overlay import main as overlay_main
+    return overlay_main(no_confirm=args.no_confirm, max_steps=args.max_steps,
+                        verbose=args.verbose)
 
 
 def _clip(s, n: int) -> str:
@@ -316,6 +341,13 @@ def build_parser() -> argparse.ArgumentParser:
                         "call (KIND: rate_limit (default), overloaded, timeout, network, auth, "
                         "bad_model, other). Repeatable. For testing the fallback chain.")
     s.set_defaults(func=cmd_run)
+
+    s = sub.add_parser("overlay", parents=[common],
+                       help="hotkey text bar: each command goes through the same loop as run")
+    s.add_argument("--no-confirm", action="store_true",
+                   help="do not ask before each action (needs the kill hotkey)")
+    s.add_argument("--max-steps", type=int, help="lower the step cap for each run")
+    s.set_defaults(func=cmd_overlay)
 
     s = sub.add_parser("log", help="show the action log (recent runs, or one run's steps)")
     s.add_argument("run_id", type=int, nargs="?", help="show this run's steps")
