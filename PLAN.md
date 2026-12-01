@@ -143,7 +143,7 @@ uv, `llm` with Gemini (`gemini-3.8-flash` works), repo, spec and plan files, and
       - Config is re-read on each submit.
   - Verified: 330 unit tests pass. The user's hand test (Dec 1) passed for bar focus, status-window focus, focus coming back, worker-thread UIA, the kill hotkey, and `pixel run`.
   - The busy message (#49) was fixed and retested: any press during a run shows busy for 3 s, including while a question waits.
-  - Carried forward, still open: #50 (Notepad not in front after open_app) and #51 (the recorded window loses its title; `-v` now prints its handle and class). Neither blocks the done-when test.
+  - #50 and #51 turned out to be caused by the test conditions: the user was clicking between windows and closed Notepad mid-test. Not bugs.
 
 ### M6 · Voice
 

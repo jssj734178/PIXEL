@@ -373,13 +373,13 @@ When adding an entry, keep the same shape. Use a date, give the cause only if it
 ### 50. Notepad not in front after open_app during an overlay run
 - **What happened:** hand test, run #30, Dec 1. After the user answered step 1 (open_app notepad), the worker gave focus back to Explorer, and Notepad launched. Step 2's tree said "(the notepad window is not in front)". In run #28, the same sequence left Notepad in front. type_text still worked (it types via the value pattern).
 - **Expected?** No.
-- **Cause:** not confirmed. Possibly a timing race: the focus restore to Explorer and Notepad's launch both try to set the foreground window, and Windows' foreground lock decides which one wins.
-- **Fix:** none yet. Watch for it in later runs; it matters only for actions that need the window in front (keys, clicks).
-- **Status:** Open.
+- **Cause (confirmed by the user, Dec 1):** the test conditions. The user was clicking between Notepad, the bar, Explorer and other windows during the run, so another window was in front when Notepad launched.
+- **Fix:** none needed. The tree already flags "not in front".
+- **Status:** Fixed (not a bug).
 
 ### 51. The overlay's recorded window loses its title
 - **What happened:** hand test, Dec 1, twice, both times just after a run that typed into Notepad. `bar opened over '*hello - Notepad'`, then on submit or Esc the same handle gave `''`, and `focus NOT restored to ''`. The second run then started with no window to return to.
 - **Expected?** No.
-- **Cause:** not confirmed. The handle is stored once and never changed, so the window behind it either closed or lost its title between the hotkey press and the submit. One possibility: Windows 11 Notepad's foreground window at that moment was a short-lived helper window.
-- **Fix:** diagnostic only so far. `-v` lines now show the handle and window class, or "gone", for the recorded window (`describe()`).
-- **Status:** Open (needs the next `-v` log).
+- **Cause (confirmed by the user, Dec 1):** the user closed that Notepad window while the bar was open, so there was no window to return focus to. The overlay handled it safely: it logged "focus NOT restored" and carried on.
+- **Fix:** none needed. `-v` lines now also show the handle and window class, or "gone", for the recorded window (`describe()`).
+- **Status:** Fixed (not a bug).
