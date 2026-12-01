@@ -1,6 +1,6 @@
 # PIXEL: development plan
 
-Status: M4 complete as of Nov 30, 2026 (M0 Nov 16, M1 Nov 17, M2 Nov 22, M3 Nov 22). M5 in progress: built, waiting for the hand test. Architecture is in `SPEC.md`. Standing rules for Claude Code are in `CLAUDE.md`.
+Status: M5 complete as of Dec 1, 2026 (M0 Nov 16, M1 Nov 17, M2 Nov 22, M3 Nov 22, M4 Nov 30). Next: M6, voice. Architecture is in `SPEC.md`. Standing rules for Claude Code are in `CLAUDE.md`.
 
 ## Goal and definition of done
 
@@ -129,7 +129,7 @@ uv, `llm` with Gemini (`gemini-3.8-flash` works), repo, spec and plan files, and
 
 - A global hotkey opens a small input bar. Submitting sends the command through the same pipeline and shows its status.
 - **Done when:** the hotkey works over any app without taking focus before the action runs.
-- **Status (Nov 30, 2026): built and unit-tested; hand test not yet run.**
+- **Status: complete (Dec 1, 2026). The user's hand test passed.**
   - Built:
     - `pixel overlay [-v] [--no-confirm] [--max-steps N]`: runs until Ctrl+C in its console.
     - `[overlay] hotkey = "ctrl+alt+p"` (Ctrl+Alt+Space clashed with the Claude app, PROBLEMS.md #48), `status_seconds = 8` in `config.toml`.
@@ -141,19 +141,9 @@ uv, `llm` with Gemini (`gemini-3.8-flash` works), repo, spec and plan files, and
       - One long-lived worker thread runs every task and every focus change, so all UIA/COM work stays on that thread. This changed from the plan, which had one thread per submit plus `CoInitialize`.
       - Confirm prompts appear in the bar (Y/N/Q, Esc = no), with the tree shown for tree-send questions. Focus is given back after each answer.
       - Config is re-read on each submit.
-  - Verified: 325 unit tests pass (25 new).
-  - Not verified live (PROBLEMS.md #46, #47):
-    - whether the bar gets focus;
-    - whether the status window stays out of focus;
-    - whether focus comes back after a submit or an answer;
-    - whether UIA works from the worker thread.
-  - Next: the user's hand test:
-    1. Run `uv run --system-certs python -m pixel.cli overlay -v`.
-    2. Over Notepad, Chrome and Explorer, press the hotkey, then Esc. Focus should come back.
-    3. Over Explorer, submit "open Notepad and type hello". The status window should never take focus, and the confirm prompts should appear in the bar.
-    4. During a run, press the hotkey (expect "busy"), then Ctrl+Alt+Q (the run should stop).
-    5. Check that `pixel run` still works.
-    6. Then commit "M5: text overlay".
+  - Verified: 330 unit tests pass. The user's hand test (Dec 1) passed for bar focus, status-window focus, focus coming back, worker-thread UIA, the kill hotkey, and `pixel run`.
+  - The busy message (#49) was fixed and retested: any press during a run shows busy for 3 s, including while a question waits.
+  - Carried forward, still open: #50 (Notepad not in front after open_app) and #51 (the recorded window loses its title; `-v` now prints its handle and class). Neither blocks the done-when test.
 
 ### M6 · Voice
 

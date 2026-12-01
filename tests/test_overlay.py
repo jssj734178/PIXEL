@@ -12,7 +12,7 @@ import pytest
 
 from pixel import overlay
 from pixel.killswitch import WM_HOTKEY, handle_message
-from pixel.overlay import ConfirmBridge, Stream, restore_focus, status_from_line
+from pixel.overlay import ConfirmBridge, StatusHold, Stream, restore_focus, status_from_line
 
 
 # ---------- status_from_line ----------
@@ -116,6 +116,53 @@ def test_bridge_after_close_returns_q_without_asking():
     bridge = ConfirmBridge(posted.append, Stream(io.StringIO(), lambda _l: None, False))
     bridge.close()
     assert bridge("") == "q" and posted == []
+
+
+# ---------- StatusHold (the busy message, PROBLEMS.md #49) ----------
+
+def test_status_hold_keeps_the_busy_message_then_catches_up():
+    now = [100.0]
+    hold = StatusHold(clock=lambda: now[0])
+    assert hold.offer("step 1: reading the window")       # no hold: show at once
+    hold.pin(3)
+    assert not hold.offer("step 2: asking the model")     # held
+    assert not hold.offer("step 2: click(id=4) -> ok")
+    assert hold.release() is None                         # still held
+    now[0] = 103.0
+    assert hold.release() == ("step 2: click(id=4) -> ok", False)   # newest only
+    assert hold.release() is None                         # nothing left
+    assert hold.offer("step 3: reading the window")
+
+
+def test_status_hold_keeps_a_final_status_for_release():
+    now = [0.0]
+    hold = StatusHold(clock=lambda: now[0])
+    hold.pin(3)
+    assert not hold.offer("done: typed hello", final=True)
+    now[0] = 5.0
+    assert hold.release() == ("done: typed hello", True)
+
+
+def test_status_hold_puts_back_what_was_showing():
+    now = [0.0]
+    hold = StatusHold(clock=lambda: now[0])
+    hold.pin(3, ("waiting for your answer in the bar", False))
+    now[0] = 3.5
+    assert hold.release() == ("waiting for your answer in the bar", False)
+
+
+def test_status_hold_newer_status_beats_what_was_showing():
+    now = [0.0]
+    hold = StatusHold(clock=lambda: now[0])
+    hold.pin(3, ("waiting for your answer in the bar", False))
+    assert not hold.offer("continuing")
+    now[0] = 3.5
+    assert hold.release() == ("continuing", False)
+
+
+def test_status_hold_release_without_anything_held():
+    hold = StatusHold(clock=lambda: 0.0)
+    assert hold.release() is None
 
 
 # ---------- restore_focus ----------

@@ -345,17 +345,41 @@ When adding an entry, keep the same shape. Use a date, give the cause only if it
 - **What happened:** the bar and the status window (Tk plus Win32 window styles) need a real desktop. The hotkey's focus behaviour also needs one: whether the bar gets focus, whether the status window takes it, and whether focus comes back after a submit or an answer. None of this can run in pytest, and live tests on the user's desktop wait for the user (desktop-courtesy rule).
 - **Expected?** Yes.
 - **Fix:** the testable parts were pulled out of the window code: `Stream`, `status_from_line`, `ConfirmBridge`, `restore_focus`, `handle_message` and `run_task`'s wiring. They have 25 unit tests. `-v` prints what the hand test needs: whether the bar got focus, whether focus changed when the status window was shown, and whether focus came back.
-- **Status:** Untested (waiting for the user's hand test).
+- **Status:** Fixed. The user's hand test (Dec 1) passed: the bar got focus, the status window stayed out of focus, and focus came back.
 
 ### 47. A worker thread for UI Automation
 - **What happened:** the overlay's main thread runs Tk, so tasks run on a worker thread. pywinauto's COM objects are tied to the thread that creates them.
 - **Expected?** Yes (a design risk in the M5 plan).
 - **Fix:** there's one long-lived worker thread instead of one per submit. It imports the bridge first, so comtypes sets up COM there. It does every UIA call, including giving focus back, so COM objects never cross threads.
-- **Status:** Untested.
+- **Status:** Fixed. Runs from the overlay worked in the user's hand test (Dec 1).
 
 ### 48. Ctrl+Alt+Space opens the Claude desktop app
 - **What happened:** first hand test, Nov 30. The user pressed the overlay hotkey (Ctrl+Alt+Space) and the Claude desktop app opened instead of PIXEL's bar.
 - **Expected?** No. The default hotkey was picked without checking the user's other apps.
 - **Cause:** most likely the Claude desktop app's own global shortcut (quick entry) uses the same keys. Windows gives a hotkey to whichever app registers it first. Not yet confirmed from the overlay's console output: if PIXEL lost the hotkey, `pixel overlay` should have printed "overlay hotkey unavailable … another app may already use it" and exited.
 - **Fix:** the default is now Ctrl+Alt+P, chosen by the user, in `config.toml` and `config.py`. The console prints an error if any other app holds the key.
-- **Status:** Untested (waiting for the hand test).
+- **Status:** Fixed. Ctrl+Alt+P opened the bar in the user's hand test (Dec 1).
+
+### 49. No "busy" message when the hotkey is pressed during a run
+- **What happened:** hand test step 4, Dec 1. The user pressed Ctrl+Alt+P while a run was going. No "busy" message appeared, and the run carried on. Everything else in the hand test passed.
+- **Expected?** No. The overlay should show "busy: a run is going. Ctrl+Alt+Q stops it." in the status window.
+- **Cause:** not confirmed. The busy branch in `Overlay._handle` prints nothing with `-v`, so the console can't show whether the hotkey arrived. Two possibilities: (a) the message was shown but the next step update replaced it within a fraction of a second; (b) the hotkey never reached the overlay during the run.
+- **Fix:** with `-v`, a press during a run now prints `[overlay] hotkey pressed during a run: showing busy`. A new `StatusHold` keeps the busy message on screen for 3 s (`BUSY_HOLD_SECONDS`). Step updates that arrive meanwhile are held, and the newest one is shown when the hold ends. 3 unit tests. If the console line doesn't appear in the retest, the cause is (b).
+- **Retest (Dec 1):** still no busy message. The run carried on and stopped at its confirm prompts, and further hotkey presses seemed to do nothing. Possible cause, from reading the code (not confirmed): while a confirm question is open, `Overlay._handle` deliberately shows the bar again instead of the busy message. If the bar is already up, that changes nothing on screen, so the press looks ignored. The busy message only appears for a press between questions, while a step is running. Waiting for the `-v` console output to confirm.
+- **Cause (confirmed from the user's `-v` output, Dec 1):** every press during the run logged `bar shown (confirm)`. A question was always waiting, so the busy branch never ran. The gaps between questions are about 1 s, so a press almost never lands in one.
+- **Fix 2:** any press during a run shows the busy message for 3 s, including while a question waits. The bar is still brought back. When the hold ends, the status window shows the newest status, or what it showed before (e.g. "waiting for your answer in the bar"). 2 more unit tests.
+- **Status:** Fixed. The user's retest (Dec 1) showed the busy message.
+
+### 50. Notepad not in front after open_app during an overlay run
+- **What happened:** hand test, run #30, Dec 1. After the user answered step 1 (open_app notepad), the worker gave focus back to Explorer, and Notepad launched. Step 2's tree said "(the notepad window is not in front)". In run #28, the same sequence left Notepad in front. type_text still worked (it types via the value pattern).
+- **Expected?** No.
+- **Cause:** not confirmed. Possibly a timing race: the focus restore to Explorer and Notepad's launch both try to set the foreground window, and Windows' foreground lock decides which one wins.
+- **Fix:** none yet. Watch for it in later runs; it matters only for actions that need the window in front (keys, clicks).
+- **Status:** Open.
+
+### 51. The overlay's recorded window loses its title
+- **What happened:** hand test, Dec 1, twice, both times just after a run that typed into Notepad. `bar opened over '*hello - Notepad'`, then on submit or Esc the same handle gave `''`, and `focus NOT restored to ''`. The second run then started with no window to return to.
+- **Expected?** No.
+- **Cause:** not confirmed. The handle is stored once and never changed, so the window behind it either closed or lost its title between the hotkey press and the submit. One possibility: Windows 11 Notepad's foreground window at that moment was a short-lived helper window.
+- **Fix:** diagnostic only so far. `-v` lines now show the handle and window class, or "gone", for the recorded window (`describe()`).
+- **Status:** Open (needs the next `-v` log).

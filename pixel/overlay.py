@@ -31,6 +31,7 @@ import re
 import signal
 import sys
 import threading
+import time
 import traceback
 from typing import Callable
 
@@ -39,6 +40,7 @@ VERBOSE_LINE = re.compile(r"^\[(run|\d+)\] ")
 TREE_HEADER = "This window's tree will be sent to the model:"   # loop.Runner._approve_send
 
 _POLL_MS = 50
+BUSY_HOLD_SECONDS = 3.0   # how long the busy message stays before step updates replace it
 
 
 # ---------- pure helpers (unit-tested; no Tk, no Win32) ----------
@@ -119,6 +121,45 @@ class Stream:
         return prompt.strip(), context
 
 
+class StatusHold:
+    """Keeps one status message on screen for a while (the "busy" message).
+
+    While held, offer() stores the newest status instead of showing it;
+    release() hands back that newest status once the hold is over, so the
+    status window catches up with the run. Without this, the next step update
+    replaced the busy message within a fraction of a second (PROBLEMS.md #49).
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self.clock = clock
+        self.until = 0.0
+        self.pending: tuple[str, bool] | None = None
+
+    def pin(self, seconds: float, showing: tuple[str, bool] | None = None) -> None:
+        """Hold for `seconds`. `showing` (what the window showed before) is
+        put back by release() if no newer status arrives meanwhile."""
+        self.until = self.clock() + seconds
+        if self.pending is None:
+            self.pending = showing
+
+    def held(self) -> bool:
+        return self.clock() < self.until
+
+    def offer(self, text: str, final: bool = False) -> bool:
+        """True: show it now. False: held; it is kept for release()."""
+        if self.held():
+            self.pending = (text, final)
+            return False
+        return True
+
+    def release(self) -> tuple[str, bool] | None:
+        """The newest held status once the hold is over, else None."""
+        if self.held() or self.pending is None:
+            return None
+        p, self.pending = self.pending, None
+        return p
+
+
 class ConfirmBridge:
     """The Runner's input_fn in the overlay: asks in the bar instead of the terminal.
 
@@ -189,6 +230,17 @@ def title_of(hwnd: int) -> str:
     buf = ctypes.create_unicode_buffer(256)
     _user32.GetWindowTextW(hwnd, buf, 256)
     return buf.value
+
+
+def describe(hwnd: int) -> str:
+    """A window for -v lines: 'title' plus its handle and class, or 'gone'."""
+    if not hwnd:
+        return "'' (no window)"
+    if not _user32.IsWindow(hwnd):
+        return f"'' ({hwnd:#x}, gone)"
+    cls = ctypes.create_unicode_buffer(256)
+    _user32.GetClassNameW(hwnd, cls, 256)
+    return f"'{title_of(hwnd)}' ({hwnd:#x}, {cls.value})"
 
 
 def make_no_activate(hwnd: int) -> None:
@@ -267,7 +319,7 @@ class Worker(threading.Thread):
         ok = restore_focus(hwnd, bring=actions._bring_to_front, is_window=win.is_window,
                            own=self.own())
         if hwnd:
-            self.v(f"focus {'restored to' if ok else 'NOT restored to'} '{title_of(hwnd)}'")
+            self.v(f"focus {'restored to' if ok else 'NOT restored to'} {describe(hwnd)}")
         return ok
 
     def run(self) -> None:
@@ -345,6 +397,7 @@ class Overlay:
         self.reply: queue.Queue | None = None
         self._hide_after = None
         self._quit = False
+        self.hold = StatusHold()
 
         self.root = tk.Tk()
         self.root.withdraw()
@@ -459,7 +512,7 @@ class Overlay:
         self.entry.pack(fill="x", pady=(6, 0), ipady=4, before=self.hint)
         self.entry.delete(0, "end")
         self.hint.config(text=f"Enter runs it · Esc cancels · {self.kill_hotkey} stops a run")
-        self.v(f"bar opened over '{title_of(prev)}'")
+        self.v(f"bar opened over {describe(prev)}")
         self._show_bar()
 
     def open_confirm(self, prompt: str, context: str, reply: queue.Queue) -> None:
@@ -476,7 +529,7 @@ class Overlay:
         else:
             self.context.pack_forget()
         self.hint.config(text="Y yes · N no · Q quit the run · Esc = no")
-        self.set_status("waiting for your answer in the bar")
+        self._show("waiting for your answer in the bar")
         self._show_bar()
 
     def _on_enter(self) -> None:
@@ -489,7 +542,7 @@ class Overlay:
             self.worker.jobs.put(("focus", self.prev))
             return
         self.busy = True
-        self.v(f"submit {command!r} (you were in '{title_of(self.prev)}')")
+        self.v(f"submit {command!r} (you were in {describe(self.prev)})")
         self.set_status(f"running: {command}")
         self.worker.jobs.put(("run", command, self.prev))
 
@@ -509,7 +562,7 @@ class Overlay:
         reply, self.reply = self.reply, None
         self._hide_bar()
         self.v(f"answered {ans!r}")
-        self.set_status("continuing")
+        self._show("continuing")
         if reply is not None:
             reply.put(ans)   # the worker gives focus back after this
 
@@ -517,27 +570,46 @@ class Overlay:
     def _handle(self, ev: tuple) -> None:
         kind = ev[0]
         if kind == "hotkey":
-            if self.mode == "confirm":
-                self._show_bar()              # a question is waiting: bring it back
+            if self.busy:
+                self.v(f"hotkey pressed during a run ({self.mode}): showing busy")
+                self._show_busy()
+                if self.mode == "confirm":
+                    self._show_bar()          # a question is waiting: bring it back
             elif self.mode == "input":
                 pass                          # already open
-            elif self.busy:
-                self.set_status(f"busy: a run is going. {self.kill_hotkey} stops it.")
             else:
                 self.open_input(ev[1])
-        elif kind == "step":
-            self.set_status(ev[1])
-        elif kind == "result":
-            self.set_status(ev[1])
+        elif kind in ("step", "result"):
+            self._show(ev[1])
         elif kind == "ask":
             self.open_confirm(ev[1], ev[2], ev[3])
         elif kind == "done":
             self.busy = False
             if self.mode == "confirm":
                 self._hide_bar()
-            text = self.status_label.cget("text")
-            self.set_status(text, final=True)
+            held = self.hold.pending
+            text = held[0] if held else self.status_label.cget("text")
+            self._show(text, final=True)
             self.v(f"run ended (exit {ev[1]})")
+
+    def _show_busy(self) -> None:
+        """Hold the busy message on screen, then put back the newest status."""
+        # A second press during the hold must not save the busy message itself.
+        showing = None if self.hold.held() or not self.status_shown \
+            else (self.status_label.cget("text"), False)
+        self.set_status(f"busy: a run is going. {self.kill_hotkey} stops it.")
+        self.hold.pin(BUSY_HOLD_SECONDS, showing)
+        self.root.after(int(BUSY_HOLD_SECONDS * 1000) + 20, self._release_hold)
+
+    def _show(self, text: str, final: bool = False) -> None:
+        """Show a status, unless the busy message is being held on screen."""
+        if self.hold.offer(text, final):
+            self.set_status(text, final=final)
+
+    def _release_hold(self) -> None:
+        p = self.hold.release()
+        if p is not None:
+            self.set_status(p[0], final=p[1])
 
     def _poll(self) -> None:
         if self._quit:
